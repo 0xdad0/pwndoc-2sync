@@ -589,7 +589,7 @@ test('pullSections returns title and CVSS as meta and leaves the note body alone
 });
 
 test('labelOf names every section, including title and CVSS which have no heading alias', () => {
-    assert.deepEqual(T.SECTION_DEFS.map(T.labelOf), ['Descrizione', 'Impatto', 'Evidenza', 'Assets', 'Remediation', 'References', 'Custom Fields', 'Title', 'CVSS vector', 'Vulnerability type', 'Priority', 'Remediation complexity', 'Completed']);
+    assert.deepEqual(T.SECTION_DEFS.map(T.labelOf), ['Descrizione', 'Impatto', 'Evidenza', 'Assets', 'Remediation', 'References', 'Custom Fields', 'Title', 'CVSS vector', 'Category', 'Priority', 'Remediation complexity', 'Completed']);
 });
 
 // ── three-way merge ───────────────────────────────────────────────────────────
@@ -682,11 +682,12 @@ test('buildFindingFromLibrary picks the detail of the audit language, falling ba
     assert.deepEqual(en.references, ['http://en']);
     assert.equal(en.cvssv3, V);
     assert.equal(en.vulnType, 'WAPT');
+    assert.equal(en.category, 'WAPT'); // the report groups by category, not vulnType
     assert.equal(T.buildFindingFromLibrary(LIB, 'FR-fr').title, 'Titolo');
 });
 
 test('buildFindingFromNote builds a minimal finding and omits an invalid CVSS vector', () => {
-    assert.deepEqual(T.buildFindingFromNote('My title', V, 'WAPT'), { title: 'My title', vulnType: 'WAPT', cvssv3: V, description: '', observation: '', remediation: '', poc: '', scope: '', references: [], customFields: [] });
+    assert.deepEqual(T.buildFindingFromNote('My title', V, 'WAPT'), { title: 'My title', category: 'WAPT', cvssv3: V, description: '', observation: '', remediation: '', poc: '', scope: '', references: [], customFields: [] });
     assert.equal('cvssv3' in T.buildFindingFromNote('t', 'nope', 'WAPT'), false);
 });
 
@@ -863,7 +864,7 @@ test('missingFindings lists the audit findings that have no note yet, in audit o
 });
 
 test('findingToNoteRow builds the importer row from a finding and the audit language', () => {
-    const f = { _id: 'f1', title: 'SQLi', vulnType: 'WAPT', cvssv3: V };
+    const f = { _id: 'f1', title: 'SQLi', category: 'WAPT', cvssv3: V };
     assert.deepEqual(T.findingToNoteRow(f, { language: 'IT-it' }), {
         id: '', title: 'SQLi', category: 'WAPT', cvssv3: V, locale: 'IT-it', description: '', observation: '', remediation: '', references: '',
     });
@@ -901,11 +902,11 @@ test('metaToFrontmatter writes the pulled completion without clobbering a custom
 });
 
 test('pushSections sends the enum and status codes and skips an empty enum instead of blanking it', async () => {
-    const ctx = syncCtx({ remote: { priority: 2, remediationComplexity: 1, status: T.STATUS_OPEN, vulnType: 'WAPT' } });
+    const ctx = syncCtx({ remote: { priority: 2, remediationComplexity: 1, status: T.STATUS_OPEN, category: 'WAPT' } });
     const note = '---\n---\n';
     ctx.noteInfo = { basename: 'VT-01 - T', fm: { priority: 'urgent', status: 'COMPLETED', category: 'Mobile' } };
     await T.pushSections(ctx, pushArgs(ctx, { noteMd: note, sections: ['priority', 'remediationComplexity', 'status', 'vulnType'] }));
-    assert.deepEqual(ctx.log.puts[0].body, { priority: 4, status: T.STATUS_DONE, vulnType: 'Mobile' });
+    assert.deepEqual(ctx.log.puts[0].body, { priority: 4, status: T.STATUS_DONE, category: 'Mobile' });
 });
 
 test('pushSections rejects an unknown priority name before writing', async () => {
@@ -916,7 +917,7 @@ test('pushSections rejects an unknown priority name before writing', async () =>
 });
 
 test('pullSections returns the codec form of the other fields as meta and records it as base', async () => {
-    const ctx = syncCtx({ remote: { priority: 3, status: T.STATUS_DONE, vulnType: 'WAPT' } });
+    const ctx = syncCtx({ remote: { priority: 3, status: T.STATUS_DONE, category: 'WAPT' } });
     const r = await T.pullSections(ctx, { auditId: AID, findingId: FID, noteMd: '', sections: ['priority', 'status', 'vulnType'] });
     assert.deepEqual(r.meta, { priority: 'high', status: 'completed', vulnType: 'WAPT' });
     assert.deepEqual((await T.loadBase(ctx.hist, ctx.historyDir)).sections, { priority: 'high', status: 'completed', vulnType: 'WAPT' });
