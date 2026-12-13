@@ -2092,8 +2092,12 @@ class PwnDocSettingTab extends PluginSettingTab {
         const { containerEl } = this;
         containerEl.empty();
         containerEl.createEl('h2', { text: 'PwnDoc 2Sync' });
+        const top = containerEl.createDiv();
+        const adv = containerEl.createEl('details');
+        adv.createEl('summary', { text: 'Advanced: library import, history, background check, note templates, debug' });
 
-        new Setting(containerEl)
+
+        new Setting(adv)
             .setName('CSV file path')
             .setDesc('Absolute path or vault-relative path to vulnerabilities.csv')
             .addText(t => t
@@ -2101,7 +2105,7 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.csvPath)
                 .onChange(async v => { this.plugin.settings.csvPath = v.trim(); await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Default locale')
             .setDesc('Locale pre-selected in the language picker shown before the vuln search')
             .addDropdown(d => d
@@ -2111,13 +2115,13 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.locale)
                 .onChange(async v => { this.plugin.settings.locale = v; await this.plugin.saveSettings(); }));
 
-        containerEl.createEl('h3', { text: 'Quick import' });
-        containerEl.createEl('p', {
+        adv.createEl('h3', { text: 'Quick import' });
+        adv.createEl('p', {
             text: 'Options for the "Quick import vulnerability" command (assign it a hotkey in Settings → Hotkeys). Skips the source and language pickers by using the defaults below.',
             cls: 'setting-item-description',
         });
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Default source')
             .setDesc('Where the quick import fetches vulnerabilities from')
             .addDropdown(d => d
@@ -2126,7 +2130,7 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.quickImportSource)
                 .onChange(async v => { this.plugin.settings.quickImportSource = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Default language')
             .setDesc('Locale filter applied before opening the vuln list in the quick import')
             .addDropdown(d => d
@@ -2136,42 +2140,38 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.quickImportLocale)
                 .onChange(async v => { this.plugin.settings.quickImportLocale = v; await this.plugin.saveSettings(); }));
 
-        containerEl.createEl('h3', { text: 'API credentials' });
-        containerEl.createEl('p', {
-            text: 'Credentials are stored in plain text in the plugin data file. Leave blank to be prompted each time.',
-            cls: 'setting-item-description',
-        });
+        top.createEl('h3', { text: 'Connection' });
 
-        new Setting(containerEl)
+        new Setting(top)
             .setName('PwnDoc URL')
             .addText(t => t
                 .setPlaceholder('https://localhost:8443')
                 .setValue(this.plugin.settings.apiUrl)
                 .onChange(async v => { this.plugin.settings.apiUrl = v.trim(); await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(top)
             .setName('Username')
             .addText(t => t
                 .setValue(this.plugin.settings.apiUsername)
                 .onChange(async v => { this.plugin.settings.apiUsername = v.trim(); await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(top)
             .setName('Password')
             .setDesc('Stored in Obsidian secret storage, not in the plugin data file.')
             .addComponent(el => new SecretComponent(this.app, el)
                 .setValue(this.plugin.settings.apiPasswordSecret)
                 .onChange(async v => { this.plugin.settings.apiPasswordSecret = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(top)
             .setName('Ignore SSL certificate errors')
             .setDesc('Enable for self-signed certificates')
             .addToggle(tg => tg
                 .setValue(this.plugin.settings.apiIgnoreSsl)
                 .onChange(async v => { this.plugin.settings.apiIgnoreSsl = v; await this.plugin.saveSettings(); }));
 
-        containerEl.createEl('h3', { text: 'CSV output' });
+        adv.createEl('h3', { text: 'CSV output' });
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Default CSV output folder')
             .setDesc('Absolute path to the folder where vulnerabilities.csv will be saved after an API fetch. Leave blank to be prompted each time.')
             .addText(t => t
@@ -2179,9 +2179,9 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.csvOutputFolder)
                 .onChange(async v => { this.plugin.settings.csvOutputFolder = v.trim(); await this.plugin.saveSettings(); }));
 
-        containerEl.createEl('h3', { text: 'Engagement sync' });
+        adv.createEl('h3', { text: 'Sync, history, report checks' });
 
-        new Setting(containerEl)
+        new Setting(top)
             .setName('Attachments folder')
             .setDesc('Vault folder where images pulled from PwnDoc are saved')
             .addText(t => t
@@ -2189,7 +2189,7 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.attachmentsFolder)
                 .onChange(async v => { this.plugin.settings.attachmentsFolder = v.trim().replace(/\/+$/, ''); await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('History entries per finding')
             .setDesc('How many push/pull/merge/rollback snapshots are kept for each finding; older ones are deleted')
             .addText(t => t
@@ -2199,13 +2199,13 @@ class PwnDocSettingTab extends PluginSettingTab {
                     if (n >= 1) { this.plugin.settings.historyLimit = n; await this.plugin.saveSettings(); }
                 }));
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Warn about changes on PwnDoc')
             .setDesc('Check the open note against PwnDoc when it is opened (and periodically) and show which sections changed remotely')
             .addToggle(t => t.setValue(this.plugin.settings.watchRemote)
                 .onChange(async v => { this.plugin.settings.watchRemote = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Check interval (minutes)')
             .setDesc('0 = only when a note is opened. Takes effect after reloading the plugin.')
             .addText(t => t
@@ -2215,7 +2215,7 @@ class PwnDocSettingTab extends PluginSettingTab {
                     if (n >= 0) { this.plugin.settings.watchIntervalMin = n; await this.plugin.saveSettings(); }
                 }));
 
-        new Setting(containerEl)
+        new Setting(top)
             .setName('Custom lint rules note')
             .setDesc('Vault note with the rules in a yaml block, checked with the built-in lint. Not an error if it does not exist. Edit the rules with the "Edit the custom lint rules" command (Ctrl/Cmd+Shift+L).')
             .addText(t => t
@@ -2223,14 +2223,14 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.lintRulesFile)
                 .onChange(async v => { this.plugin.settings.lintRulesFile = v.trim(); await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Mandatory General Information fields')
             .setDesc('Checked when a report export fails (and by "Check the General Information"). Comma separated keys: ' + Object.keys(GENERAL_FIELDS).join(', '))
             .addText(t => t
                 .setValue(this.plugin.settings.generalRequired)
                 .onChange(async v => { this.plugin.settings.generalRequired = v.trim(); await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl)
+        new Setting(top)
             .setName('Reports folder')
             .setDesc('Vault folder where generated reports are saved')
             .addText(t => t
@@ -2238,9 +2238,9 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.reportsFolder)
                 .onChange(async v => { this.plugin.settings.reportsFolder = v.trim().replace(/\/+$/, ''); await this.plugin.saveSettings(); }));
 
-        containerEl.createEl('h3', { text: 'Debug' });
+        adv.createEl('h3', { text: 'Debug' });
 
-        new Setting(containerEl)
+        new Setting(adv)
             .setName('Debug mode')
             .setDesc('Log detailed information to the browser console (Ctrl+Shift+I → Console) during API imports.')
             .addToggle(tg => tg
@@ -2248,13 +2248,13 @@ class PwnDocSettingTab extends PluginSettingTab {
                 .onChange(async v => { this.plugin.settings.debugMode = v; await this.plugin.saveSettings(); }));
 
         // ── Note Templates ────────────────────────────────────────────────────
-        containerEl.createEl('h3', { text: 'Note Templates' });
-        containerEl.createEl('p', {
+        adv.createEl('h3', { text: 'Note Templates' });
+        adv.createEl('p', {
             text: 'Vault-relative paths to .md files whose content is inserted at the top (after frontmatter) or bottom of every created vuln note.',
             cls: 'setting-item-description',
         });
 
-        const templateListEl = containerEl.createEl('div');
+        const templateListEl = adv.createEl('div');
 
         const renderTemplates = () => {
             templateListEl.empty();
@@ -3106,11 +3106,6 @@ class PwnDocImporterPlugin extends Plugin {
             callback: () => this.associateNote(),
         });
         this.addCommand({
-            id: 'compare-with-pwndoc',
-            name: 'Compare with PwnDoc and merge sections',
-            callback: () => this.compareWithPwndoc(),
-        });
-        this.addCommand({
             id: 'rollback-from-history',
             name: 'Restore from PwnDoc sync history (rollback)',
             callback: () => this.rollbackFromHistory(),
@@ -3142,7 +3137,7 @@ class PwnDocImporterPlugin extends Plugin {
             callback: () => this.refreshEngagementAttributes(),
         });
         const cmd = (id, name, callback) => this.addCommand({ id, name, callback });
-        cmd('send-to-pwndoc', 'Send note to PwnDoc (select or create the finding, then push)', () => this.sendToPwndoc());
+        cmd('send-to-pwndoc', 'Sync note with PwnDoc (select or create the finding, compare, push, pull, merge)', () => this.sendToPwndoc());
         cmd('engagement-dashboard', 'Engagement dashboard (sync status of every note)', () => this.openDashboard());
         cmd('lint-note', 'Lint this note before pushing', () => this.lintCurrentNote());
         this.addCommand({ id: 'lint-rules-editor', name: 'Edit the custom lint rules', hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'L' }], callback: () => new LintRulesModal(this.app, this).open() });
@@ -3494,45 +3489,46 @@ class PwnDocImporterPlugin extends Plugin {
                 this.app.workspace.setActiveLeaf(view.leaf, { focus: true });
                 fn();
             });
-            a = {
-                compare: act('git-compare', 'Compare with PwnDoc and merge', () => this.compareWithPwndoc()),
-                history: act('history', 'PwnDoc sync history (rollback)', () => this.rollbackFromHistory()),
-                send:    act('upload-cloud', 'Send note to PwnDoc (select or create the finding)', () => this.sendToPwndoc()),
-            };
+            a = { send: act('git-compare', 'Sync this note with PwnDoc', () => this.sendToPwndoc()) };
             this.headerActions.set(view, a);
         }
         const related = !!(fm?.pwndoc_audit_id || fm?.pwndoc || entry);
         const show = (el, v) => { el.style.display = v ? '' : 'none'; };
-        show(a.compare, related && st.linked);
-        show(a.history, related && st.linked);
-        show(a.send, related && !st.linked);
+        show(a.send, related);
     }
 
+    // One menu in workflow order; the occasional actions live under "More"
     openQuickMenu(evt) {
         const menu = new Menu();
-        const item = (title, icon, fn) => menu.addItem(i => i.setTitle(title).setIcon(icon).onClick(fn));
-        item('Send note to PwnDoc (select or create the finding)', 'upload-cloud', () => this.sendToPwndoc());
-        item('Compare with PwnDoc and merge', 'git-compare', () => this.compareWithPwndoc());
-        item('Associate note to finding', 'link', () => this.associateNote());
-        item('Create PwnDoc finding for this note', 'plus-circle', () => this.createFindingForNote());
-        item('Import findings that exist only on PwnDoc', 'download', () => this.importFindingsFromPwndoc());
-        item('Sync history (rollback)', 'history', () => this.rollbackFromHistory());
-        item('Mark finding as completed', 'check-circle', () => this.setCompleted(true));
-        item('Reopen finding', 'rotate-ccw', () => this.setCompleted(false));
-        item('Lint this note', 'list-checks', () => this.lintCurrentNote());
-        item('Custom lint rules', 'list-filter', () => new LintRulesModal(this.app, this).open());
-        item('Unlink from finding', 'unlink', () => this.unlinkNote());
-        item('Delete finding from PwnDoc', 'trash-2', () => this.deleteNoteFindingCommand());
+        const item = (m, title, icon, fn) => m.addItem(i => i.setTitle(title).setIcon(icon).onClick(fn));
+        item(menu, 'Engagement: create new', 'plus-square', () => this.createEngagement());
+        item(menu, 'Engagement: associate folder', 'folder-plus', () => this.associateFolder());
         menu.addSeparator();
-        item('Engagement dashboard', 'layout-dashboard', () => this.openDashboard());
-        item('Find orphan notes', 'search-x', () => this.findOrphans());
-        item('Check General Information', 'clipboard-check', () => this.checkGeneralCommand());
-        item('Choose report template', 'file-cog', () => this.setTemplateCommand());
-        item('Generate report', 'file-output', () => this.generateReportCommand());
+        item(menu, 'Sync this note (push, pull, compare, merge)', 'git-compare', () => this.sendToPwndoc());
+        item(menu, 'Pull all findings of the engagement', 'download', () => this.importFindingsFromPwndoc());
+        item(menu, 'Dashboard (bulk push and pull)', 'layout-dashboard', () => this.openDashboard());
+        item(menu, 'Delete finding from PwnDoc', 'trash-2', () => this.deleteNoteFindingCommand());
         menu.addSeparator();
-        item('Create a new engagement', 'plus-square', () => this.createEngagement());
-        item('Associate folder to engagement', 'folder-plus', () => this.associateFolder());
-        item('Refresh engagement attribute on notes', 'refresh-cw', () => this.refreshEngagementAttributes());
+        item(menu, 'Lint this note', 'list-checks', () => this.lintCurrentNote());
+        item(menu, 'Custom lint rules', 'list-filter', () => new LintRulesModal(this.app, this).open());
+        menu.addSeparator();
+        item(menu, 'Report template', 'file-cog', () => this.setTemplateCommand());
+        item(menu, 'Export docx', 'file-output', () => this.generateReportCommand());
+        menu.addSeparator();
+        menu.addItem(i => {
+            i.setTitle('More').setIcon('more-horizontal');
+            const sub = i.setSubmenu();
+            item(sub, 'Import vulnerability from library', 'shield-plus', () => this.quickImport());
+            item(sub, 'Mark finding as completed', 'check-circle', () => this.setCompleted(true));
+            item(sub, 'Reopen finding', 'rotate-ccw', () => this.setCompleted(false));
+            item(sub, 'Sync history (rollback)', 'history', () => this.rollbackFromHistory());
+            item(sub, 'Associate note to finding', 'link', () => this.associateNote());
+            item(sub, 'Create PwnDoc finding for this note', 'plus-circle', () => this.createFindingForNote());
+            item(sub, 'Unlink from finding', 'unlink', () => this.unlinkNote());
+            item(sub, 'Find orphan notes', 'search-x', () => this.findOrphans());
+            item(sub, 'Refresh engagement attribute on notes', 'refresh-cw', () => this.refreshEngagementAttributes());
+            item(sub, 'Check General Information', 'clipboard-check', () => this.checkGeneralCommand());
+        });
         menu.showAtMouseEvent(evt);
     }
 

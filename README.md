@@ -33,7 +33,7 @@ Nothing is written to PwnDoc before you press Apply or confirm a prompt. Every w
 
 ## Commands
 
-Everything is in the command palette; the status-bar menu (click the `PwnDoc: <engagement>` text) has the most used ones.
+Everything is in the command palette. The status-bar menu (click the `PwnDoc: <engagement>` text) follows the workflow: engagement, sync (one entry for push, pull, compare and merge; the header button does the same), pull all findings, dashboard, delete, lint, report template and docx export. Occasional actions (library import, completed/reopen, history, link/unlink, orphans, refresh, General Information) are under *More*. In the settings, only connection, folders and the lint note are up front; the rest is under *Advanced*.
 
 | Area | Command | What it does |
 |---|---|---|
