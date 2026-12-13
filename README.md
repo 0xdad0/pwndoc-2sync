@@ -33,7 +33,7 @@ Nothing is written to PwnDoc before you press Apply or confirm a prompt. Every w
 
 ## Commands
 
-Everything is in the command palette. The status-bar menu (click the `PwnDoc: <engagement>` text) follows the workflow: engagement, sync (one entry for push, pull, compare and merge; the header button does the same), pull all findings, dashboard, delete, lint, report template and docx export. Occasional actions (library import, completed/reopen, history, link/unlink, orphans, refresh, General Information) are under *More*. In the settings, only connection, folders and the lint note are up front; the rest is under *Advanced*.
+The command palette lists only the main commands: **Menu (all actions)**, sync, pull all, delete, lint, lint rules editor, report template, generate report, the two library imports and image paste. **Menu (all actions)** opens the same menu as the status bar, with every other action in the table below. The status-bar menu (click the `PwnDoc: <engagement>` text) follows the workflow: engagement, sync (one entry for push, pull, compare and merge; the header button does the same), pull all findings, dashboard, delete, lint, report template and docx export. Occasional actions (library import, completed/reopen, history, link/unlink, orphans, refresh, General Information) are under *More*. In the settings, only connection, folders and the lint note are up front; the rest is under *Advanced*.
 
 | Area | Command | What it does |
 |---|---|---|
@@ -50,7 +50,7 @@ Everything is in the command palette. The status-bar menu (click the `PwnDoc: <e
 | | **Import findings that exist only on PwnDoc** | Creates notes from findings that have none. Never writes to PwnDoc |
 | | **Mark PwnDoc finding as completed**, **Reopen PwnDoc finding** | Changes the finding status |
 | | **Unlink note from its PwnDoc finding**, **Find orphan notes** | Removes the link; lists notes whose finding or engagement is gone |
-| | **Delete this note's finding from PwnDoc** | Removes it for everyone. Needs `EDIT` (or Enforce) and typing the title; a copy is kept in the history |
+| | **Remove local finding** moves the note to the trash and leaves PwnDoc alone. **Remove remote finding** (was *Delete this note's finding from PwnDoc*) | Removes it for everyone. Needs `EDIT` (or Enforce) and typing the title; a copy is kept in the history |
 | Report | **Choose the report template of the engagement** | Stored on the audit |
 | | **Generate PwnDoc report** | Renders with the engagement template, saves the file in the reports folder. If it fails, lists the blank mandatory General Information fields |
 | | **Check the General Information of the engagement** | Same check on demand |

@@ -3086,34 +3086,9 @@ class PwnDocImporterPlugin extends Plugin {
             callback: () => this.openSearchModal(),
         });
         this.addCommand({
-            id: 'import-vuln-from-api',
-            name: 'Fetch and import vulnerability from PwnDoc API',
-            callback: () => this.openApiImportModal(),
-        });
-        this.addCommand({
             id: 'quick-import-vuln',
             name: 'Quick import vulnerability (use default source and language)',
             callback: () => this.quickImport(),
-        });
-        this.addCommand({
-            id: 'associate-folder-to-audit',
-            name: 'Associate folder to PwnDoc engagement',
-            callback: () => this.associateFolder(),
-        });
-        this.addCommand({
-            id: 'associate-note-to-finding',
-            name: 'Associate note to PwnDoc finding',
-            callback: () => this.associateNote(),
-        });
-        this.addCommand({
-            id: 'rollback-from-history',
-            name: 'Restore from PwnDoc sync history (rollback)',
-            callback: () => this.rollbackFromHistory(),
-        });
-        this.addCommand({
-            id: 'create-finding-in-pwndoc',
-            name: 'Create PwnDoc finding for this note (from library or blank)',
-            callback: () => this.createFindingForNote(),
         });
         this.registerEvent(this.app.vault.on('rename', async (file, oldPath) => {
             if (file.children === undefined) { this.stampLater(file); return; } // a moved note adopts its new folder's engagement
@@ -3128,27 +3103,16 @@ class PwnDocImporterPlugin extends Plugin {
         this.statusEl.onclick = e => this.openQuickMenu(e);
         this.addCommand({
             id: 'import-findings-from-pwndoc',
-            name: 'Import findings that exist only on PwnDoc',
+            name: 'Pull all findings of the engagement from PwnDoc',
             callback: () => this.importFindingsFromPwndoc(),
         });
-        this.addCommand({
-            id: 'refresh-engagement-attributes',
-            name: 'Refresh engagement attribute on notes',
-            callback: () => this.refreshEngagementAttributes(),
-        });
+        this.addCommand({ id: 'menu', name: 'Menu (all actions)', callback: () => this.openQuickMenu() });
         const cmd = (id, name, callback) => this.addCommand({ id, name, callback });
         cmd('send-to-pwndoc', 'Sync note with PwnDoc (select or create the finding, compare, push, pull, merge)', () => this.sendToPwndoc());
-        cmd('engagement-dashboard', 'Engagement dashboard (sync status of every note)', () => this.openDashboard());
         cmd('lint-note', 'Lint this note before pushing', () => this.lintCurrentNote());
         this.addCommand({ id: 'lint-rules-editor', name: 'Edit the custom lint rules', hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'L' }], callback: () => new LintRulesModal(this.app, this).open() });
-        cmd('lint-rules-file', 'Open (or create) the custom lint rules note', () => this.createLintRulesFile());
-        cmd('delete-finding', 'Delete this note\'s finding from PwnDoc', () => this.deleteNoteFindingCommand());
-        cmd('create-engagement', 'Create a new engagement on PwnDoc', () => this.createEngagement());
-        cmd('unlink-note', 'Unlink note from its PwnDoc finding', () => this.unlinkNote());
-        cmd('find-orphans', 'Find orphan notes (finding or engagement gone from PwnDoc)', () => this.findOrphans());
-        cmd('finding-completed', 'Mark PwnDoc finding as completed', () => this.setCompleted(true));
-        cmd('finding-reopen', 'Reopen PwnDoc finding (in progress)', () => this.setCompleted(false));
-        cmd('check-general-information', 'Check the General Information of the engagement (mandatory fields)', () => this.checkGeneralCommand());
+        cmd('delete-finding', 'Remove remote finding (delete this note\'s finding from PwnDoc)', () => this.deleteNoteFindingCommand());
+        cmd('delete-local-finding', 'Remove local finding (trash this note)', () => this.deleteLocalNote());
         cmd('set-report-template', 'Choose the report template of the engagement', () => this.setTemplateCommand());
         cmd('generate-report', 'Generate PwnDoc report (docx from the engagement template)', () => this.generateReportCommand());
         this.addCommand({
@@ -3498,7 +3462,7 @@ class PwnDocImporterPlugin extends Plugin {
     }
 
     // One menu in workflow order; the occasional actions live under "More"
-    openQuickMenu(evt) {
+    openQuickMenu(evt) { // no event (command palette): open in the middle of the window
         const menu = new Menu();
         const item = (m, title, icon, fn) => m.addItem(i => i.setTitle(title).setIcon(icon).onClick(fn));
         item(menu, 'Engagement: create new', 'plus-square', () => this.createEngagement());
@@ -3507,7 +3471,8 @@ class PwnDocImporterPlugin extends Plugin {
         item(menu, 'Sync this note (push, pull, compare, merge)', 'git-compare', () => this.sendToPwndoc());
         item(menu, 'Pull all findings of the engagement', 'download', () => this.importFindingsFromPwndoc());
         item(menu, 'Dashboard (bulk push and pull)', 'layout-dashboard', () => this.openDashboard());
-        item(menu, 'Delete finding from PwnDoc', 'trash-2', () => this.deleteNoteFindingCommand());
+        item(menu, 'Remove remote finding (PwnDoc)', 'trash-2', () => this.deleteNoteFindingCommand());
+        item(menu, 'Remove local finding (note)', 'file-x', () => this.deleteLocalNote());
         menu.addSeparator();
         item(menu, 'Lint this note', 'list-checks', () => this.lintCurrentNote());
         item(menu, 'Custom lint rules', 'list-filter', () => new LintRulesModal(this.app, this).open());
@@ -3518,7 +3483,9 @@ class PwnDocImporterPlugin extends Plugin {
         menu.addItem(i => {
             i.setTitle('More').setIcon('more-horizontal');
             const sub = i.setSubmenu();
-            item(sub, 'Import vulnerability from library', 'shield-plus', () => this.quickImport());
+            item(sub, 'Import vulnerability from CSV', 'shield-plus', () => this.openSearchModal());
+            item(sub, 'Import vulnerability from PwnDoc API', 'cloud-download', () => this.openApiImportModal());
+            item(sub, 'Open the custom lint rules note', 'file-text', () => this.createLintRulesFile());
             item(sub, 'Mark finding as completed', 'check-circle', () => this.setCompleted(true));
             item(sub, 'Reopen finding', 'rotate-ccw', () => this.setCompleted(false));
             item(sub, 'Sync history (rollback)', 'history', () => this.rollbackFromHistory());
@@ -3529,7 +3496,8 @@ class PwnDocImporterPlugin extends Plugin {
             item(sub, 'Refresh engagement attribute on notes', 'refresh-cw', () => this.refreshEngagementAttributes());
             item(sub, 'Check General Information', 'clipboard-check', () => this.checkGeneralCommand());
         });
-        menu.showAtMouseEvent(evt);
+        if (evt) menu.showAtMouseEvent(evt);
+        else menu.showAtPosition({ x: window.innerWidth / 2 - 120, y: window.innerHeight / 3 });
     }
 
     // Resolve the audit for a note: its frontmatter, then the nearest associated folder, else ask
@@ -3917,6 +3885,18 @@ class PwnDocImporterPlugin extends Plugin {
         const link = file && resolveFindingLink(file.path, fm, this.settings.folderAudits);
         if (!link) { new Notice('PwnDoc 2Sync: this note is not linked to a finding.'); return; }
         await this.deleteFindingOnPwndoc(link.auditId, link.findingId, file);
+    }
+
+    // Remove the local finding: the note goes to the trash (the finding on PwnDoc stays)
+    async deleteLocalNote() {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) { new Notice('PwnDoc 2Sync: open a note first.'); return; }
+        const linked = this.app.metadataCache.getFileCache(file)?.frontmatter?.pwndoc_finding_id;
+        const msg = `Remove the local note "${file.basename}"? It goes to the trash.` + (linked ? ' The finding on PwnDoc is not touched.' : '');
+        if (!(await new Promise(r => new ConfirmModal(this.app, msg, r).open()))) return;
+        await this.app.fileManager.trashFile(file);
+        this.remoteWarn.delete(file.path);
+        new Notice('PwnDoc 2Sync: local note removed.');
     }
 
     // Remove the finding link (the engagement attribute stays). Returns true when done.
