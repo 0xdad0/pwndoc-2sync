@@ -73,7 +73,7 @@ The audit of a note is resolved by `resolveAuditId`: `pwndoc_audit_id`, else the
 | customFields | `customFields` | custom | heading `Custom Fields` |
 | title | `title` | text | file name after `VT-NN - ` |
 | cvssv3 | `cvssv3` | text | `cvss_vector` |
-| vulnType | `vulnType` | text codec | `category` |
+| category | `category` | text codec | `category` (PwnDoc groups the report by this; `vulnType` is not synced) |
 | priority | `priority` | enum codec (1 to 4) | `priority` |
 | remediationComplexity | `remediationComplexity` | enum codec (1 to 3) | `remediation_complexity` |
 | status | `status` | status codec | `status` |

@@ -109,7 +109,7 @@ const SECTION_DEFS = [
     { key: 'customFields', field: 'customFields', kind: 'custom', aliases: ['Custom Fields'] }, // **label** blocks, one per PwnDoc custom field
     { key: 'title',  field: 'title',  kind: 'text', aliases: [], label: 'Title',       source: 'filename' },
     { key: 'cvssv3', field: 'cvssv3', kind: 'text', aliases: [], label: 'CVSS vector', source: 'frontmatter', fmKey: 'cvss_vector' },
-    { key: 'vulnType', field: 'vulnType', kind: 'text', aliases: [], label: 'Vulnerability type', source: 'frontmatter', fmKey: 'category',
+    { key: 'vulnType', field: 'category', kind: 'text', aliases: [], label: 'Category', source: 'frontmatter', fmKey: 'category', // key kept for stored sync bases; PwnDoc's finding `category` groups the report, `vulnType` is a different field
       cmpLocal: raw => String(raw ?? '').trim(), cmpRemote: v => String(v ?? '').trim(), toRemote: c => c || undefined, toFm: c => c || undefined },
     { key: 'priority', field: 'priority', kind: 'enum', aliases: [], label: 'Priority', source: 'frontmatter', fmKey: 'priority',
       ...enumCodec(['low', 'medium', 'high', 'urgent']) },
@@ -908,7 +908,8 @@ function buildFindingFromLibrary(vuln, locale) {
     const d = vuln.details.find(x => x.locale === locale) || vuln.details[0];
     return {
         title: d.title,
-        vulnType: d.vulnType || vuln.category,
+        category: vuln.category || '',
+        ...(d.vulnType ? { vulnType: d.vulnType } : {}),
         ...(vuln.cvssv3 ? { cvssv3: vuln.cvssv3 } : {}),
         description: d.description || '',
         observation: d.observation || '',
@@ -920,9 +921,9 @@ function buildFindingFromLibrary(vuln, locale) {
     };
 }
 
-function buildFindingFromNote(title, cvssVector, vulnType) {
+function buildFindingFromNote(title, cvssVector, category) {
     return {
-        title, vulnType,
+        title, category,
         ...(isValidCvss31(cvssVector) ? { cvssv3: cvssVector } : {}),
         description: '', observation: '', remediation: '', poc: '', scope: '', references: [], customFields: [],
     };
@@ -1043,7 +1044,7 @@ const missingFindings = (audit, linkedFindingIds) => (audit.findings || []).filt
 
 // What createVulnNote needs for a note born from a finding; the body sections are pulled right after
 const findingToNoteRow = (finding, audit) => ({
-    id: '', title: finding.title, category: finding.vulnType, cvssv3: finding.cvssv3 || '', locale: audit.language,
+    id: '', title: finding.title, category: finding.category || '', cvssv3: finding.cvssv3 || '', locale: audit.language,
     description: '', observation: '', remediation: '', references: '',
 });
 
@@ -2362,7 +2363,7 @@ class FindingPickModal extends FuzzySuggestModal {
     renderSuggestion(item, el) {
         const f = item.item;
         el.createEl('div', { text: f.title || f._id });
-        el.createEl('small', { text: [`#${f.identifier}`, f.vulnType, f.cvssv3].filter(Boolean).join(' · '), cls: 'pwndoc-meta' });
+        el.createEl('small', { text: [`#${f.identifier}`, f.category, f.cvssv3].filter(Boolean).join(' · '), cls: 'pwndoc-meta' });
     }
     onChooseItem(f) { this.chosen = true; this.onChoose(f); }
     onClose() { super.onClose(); setTimeout(() => { if (!this.chosen) this.onChoose(null); }, 0); }
@@ -2386,7 +2387,7 @@ class FindingOrCreateModal extends SuggestModal {
     renderSuggestion(c, el) {
         if (c.create) { el.createEl('div', { text: `+ Create a new finding "${this.title}" on PwnDoc` }); el.createEl('small', { text: 'from a library vulnerability or blank', cls: 'pwndoc-meta' }); return; }
         el.createEl('div', { text: c.finding.title || c.finding._id });
-        el.createEl('small', { text: [`#${c.finding.identifier}`, c.finding.vulnType, c.finding.cvssv3].filter(Boolean).join(' · '), cls: 'pwndoc-meta' });
+        el.createEl('small', { text: [`#${c.finding.identifier}`, c.finding.category, c.finding.cvssv3].filter(Boolean).join(' · '), cls: 'pwndoc-meta' });
     }
     onChooseSuggestion(c) { this.chosen = true; this.onChoose(c); }
     onClose() { super.onClose(); setTimeout(() => { if (!this.chosen) this.onChoose(null); }, 0); }
@@ -2613,7 +2614,7 @@ class MissingFindingsModal extends SuggestModal {
     renderSuggestion(i, el) {
         if (i.all) { el.createEl('div', { text: `Import all ${this.findings.length} findings` }); return; }
         el.createEl('div', { text: i.f.title });
-        el.createEl('small', { text: [`#${i.f.identifier}`, i.f.vulnType, i.f.cvssv3].filter(Boolean).join(' · '), cls: 'pwndoc-meta' });
+        el.createEl('small', { text: [`#${i.f.identifier}`, i.f.category, i.f.cvssv3].filter(Boolean).join(' · '), cls: 'pwndoc-meta' });
     }
     onChooseSuggestion(i) { this.chosen = true; this.onChoose(i.all ? this.findings : [i.f]); }
     onClose() { super.onClose(); setTimeout(() => { if (!this.chosen) this.onChoose(null); }, 0); }
