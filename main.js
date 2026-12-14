@@ -1446,7 +1446,7 @@ async function createAudit(ctx, { name, language, auditType, template, dateStart
     if (!auditType) throw new Error('choose an audit type');
     checkDates(dateStart, dateEnd);
 
-    const res = await ctx.api('POST', '/api/audits', { body: { name, language, auditType } });
+    const res = await ctx.api('POST', '/api/audits', { body: { name, language, auditType, type: 'default' } }); // type: what the PwnDoc UI sends for a normal audit
     let id = res?.audit?._id ?? res?._id;
     if (!id) {
         const mine = ((await ctx.api('GET', '/api/audits')) || []).filter(a => a.name === name)
@@ -1462,29 +1462,76 @@ async function createAudit(ctx, { name, language, auditType, template, dateStart
 // ── Edit the General Information of an engagement (pull, edit, push) ──────────
 const idOf = v => (v && typeof v === 'object' ? v._id : v) || '';
 
-// The editable subset of the General Information as plain strings (ids for company and client)
-const generalForm = audit => ({
-    company: idOf(audit.company), client: idOf(audit.client),
+// Custom fields shown in the General Information: every field of the general section except layout spacers.
+// editable = a type the popup can write (same set as the findings: plain types and rich text); the others (checkbox...) are shown read-only.
+const EDITABLE_CF = ['input', 'date', 'radio', 'select', 'text'];
+function generalCustomFields(audit, defs = [], htmlToMd = x => x) {
+    return defs.filter(d => d.display === 'general' && d.fieldType !== 'space').map(d => {
+        const t = (audit.customFields || []).find(c => idOf(c.customField) === d._id)?.text;
+        const opts = d.options || [], inLang = opts.filter(o => o.locale === audit.language);
+        return {
+            id: d._id, label: d.label || d._id, type: d.fieldType, required: !!d.required, editable: EDITABLE_CF.includes(d.fieldType),
+            value: Array.isArray(t) ? t.join('; ') : d.fieldType === 'text' ? htmlToMd(String(t ?? '')).trim() : String(t ?? ''),
+            options: (inLang.length ? inLang : opts).map(o => o.value),
+        };
+    });
+}
+
+// The editable subset of the General Information as plain strings (ids for template, company and client; cf = id -> text)
+const generalForm = (audit, defs = [], htmlToMd = x => x) => ({
+    name: String(audit.name || ''), template: idOf(audit.template), company: idOf(audit.company), client: idOf(audit.client),
     date: String(audit.date || '').slice(0, 10), date_start: String(audit.date_start || '').slice(0, 10), date_end: String(audit.date_end || '').slice(0, 10),
     location: String(audit.location || ''),
+    cf: Object.fromEntries(generalCustomFields(audit, defs, htmlToMd).filter(f => f.editable).map(f => [f.id, f.value])),
 });
 
-// Fields of `form` that differ from the audit. A blank company or client is "unchanged" (the popup cannot clear them);
-// company and client always travel together so the pair stays consistent.
-function generalPatch(audit, form) {
-    const cur = generalForm(audit), patch = {};
+// Fields of `form` that differ from the audit. A blank name, template, company or client is "unchanged" (they cannot be cleared here);
+// company and client always travel together so the pair stays consistent. Changed custom fields come as customFields: { id: text }.
+function generalPatch(audit, form, defs = [], htmlToMd = x => x) {
+    const cur = generalForm(audit, defs, htmlToMd), patch = {};
     for (const k of ['date', 'date_start', 'date_end', 'location']) if ((form[k] ?? '') !== cur[k]) patch[k] = form[k] ?? '';
+    const name = String(form.name ?? '').trim();
+    if (name && name !== cur.name) patch.name = name;
+    if (form.template && form.template !== cur.template) patch.template = form.template;
     const company = form.company || cur.company, client = form.client || cur.client;
     if (company !== cur.company || client !== cur.client) Object.assign(patch, { company, client });
+    const cf = Object.fromEntries(Object.entries(form.cf || {}).filter(([id, v]) => id in cur.cf && v !== cur.cf[id]));
+    if (Object.keys(cf).length) patch.customFields = cf;
     return patch;
 }
 
-// companies: GET /api/companies, clients: GET /api/clients (ids in the form are looked up there).
-// ponytail: company {_id, name} and client {_id, email} carry the id and the natural key, PwnDoc's lookup is unverified for clients
-async function pushGeneral(ctx, { auditId, form, force, companies = [], clients = [] }) {
+// The audit as it will be once `form` is pushed (patched fields applied), to check the mandatory fields before the write
+function auditAfter(audit, form, defs = [], htmlToMd = x => x) {
+    const p = generalPatch(audit, form, defs, htmlToMd), out = { ...audit };
+    for (const k of ['name', 'template', 'company', 'client', 'date', 'date_start', 'date_end', 'location']) if (k in p) out[k] = p[k];
+    if (p.customFields) {
+        const seen = new Set();
+        out.customFields = (audit.customFields || []).map(c => { const id = idOf(c.customField); seen.add(id); return id in p.customFields ? { ...c, text: p.customFields[id] } : c; });
+        for (const [id, text] of Object.entries(p.customFields)) if (!seen.has(id)) out.customFields.push({ customField: id, text });
+    }
+    return out;
+}
+
+// Ids of the custom fields whose value did not survive a write: a value that was not edited and changed, or an edit to a non-blank
+// value that came back blank. before/after: audits as returned by GET; edited: { id: new text }.
+function lostCustomFields(before, after, edited) {
+    const now = new Map((after.customFields || []).map(c => [idOf(c.customField), c.text]));
+    const was = new Map((before.customFields || []).map(c => [idOf(c.customField), c.text]));
+    const lost = [];
+    for (const [id, v] of Object.entries(edited)) if (!isBlankValue(v) && isBlankValue(now.get(id))) lost.push(id);
+    for (const [id, v] of was) if (id && !(id in edited) && !isBlankValue(v) && JSON.stringify(now.get(id) ?? '') !== JSON.stringify(v)) lost.push(id);
+    return lost;
+}
+
+// companies: GET /api/companies, clients: GET /api/clients (ids in the form are looked up there); defs: GET /api/data/custom-fields.
+// conv: { htmlToMd, mdToHtml } for the rich text custom fields.
+// ponytail: company {_id, name} and client {_id, email} carry the id and the natural key, PwnDoc's lookup is unverified for clients;
+// customFields is the whole array (edited entries replaced, new ones appended) in the shape GET returns (populated customField objects, like the
+// PwnDoc frontend sends), and the write is verified afterwards: if a value did not survive, the previous array is put back and an error is raised
+async function pushGeneral(ctx, { auditId, form, force, companies = [], clients = [], defs = [], conv = {} }) {
     const audit = await ctx.api('GET', `/api/audits/${auditId}`);
     assertEditable(audit, force);
-    const patch = generalPatch(audit, form);
+    const patch = generalPatch(audit, form, defs, conv.htmlToMd);
     if (!Object.keys(patch).length) return { changed: [] };
     const merged = { ...generalForm(audit), ...patch };
     checkDates(merged.date_start, merged.date_end, merged.date);
@@ -1499,6 +1546,29 @@ async function pushGeneral(ctx, { auditId, form, force, companies = [], clients 
         if (!k) throw new Error('unknown client');
         body.client = { _id: k._id, email: k.email };
     } else delete body.client;
+    if (patch.customFields) {
+        const typeOf = Object.fromEntries(defs.map(d => [d._id, d.fieldType]));
+        const text = async (id, v) => (typeOf[id] === 'text' ? (conv.mdToHtml ? conv.mdToHtml(v) : v) : v);
+        const entries = [], edited = {};
+        for (const c of audit.customFields || []) {
+            const id = idOf(c.customField);
+            if (id in patch.customFields) entries.push({ customField: c.customField, text: edited[id] = await text(id, patch.customFields[id]) });
+            else entries.push({ customField: c.customField, text: c.text });
+        }
+        for (const [id, v] of Object.entries(patch.customFields)) {
+            if (!entries.some(e => idOf(e.customField) === id)) entries.push({ customField: defs.find(d => d._id === id) || id, text: edited[id] = await text(id, v) });
+        }
+        body.customFields = entries;
+        await ctx.api('PUT', `/api/audits/${auditId}/general`, { body });
+        const lost = lostCustomFields(audit, await ctx.api('GET', `/api/audits/${auditId}`), edited);
+        if (lost.length) {
+            const label = id => defs.find(d => d._id === id)?.label || id;
+            try { await ctx.api('PUT', `/api/audits/${auditId}/general`, { body: { customFields: audit.customFields } }); }
+            catch (e) { console.error('PwnDoc 2Sync: custom fields to restore by hand:', JSON.stringify(audit.customFields)); throw new Error(`PwnDoc dropped the custom fields (${lost.map(label).join(', ')}) and restoring them failed (${e.message}); the previous values are in the developer console`); }
+            throw new Error(`PwnDoc did not keep the custom fields (${lost.map(label).join(', ')}); the previous custom fields were restored (the other fields were saved)`);
+        }
+        return { changed: Object.keys(patch) };
+    }
     await ctx.api('PUT', `/api/audits/${auditId}/general`, { body });
     return { changed: Object.keys(patch) };
 }
@@ -2872,8 +2942,11 @@ class NewAuditModal extends Modal {
 }
 
 // ── Modal: General Information of an engagement ──────────────────────────────
-// opts: { audit, companies: [{_id, name}], clients: [{_id, email, firstname, lastname, company?}], form: generalForm(audit) }
+// opts: { audit, companies: [{_id, name}], clients: [{_id, email, firstname, lastname, company?}], templates: [{_id, name, ext}],
+//         fields: generalCustomFields(...), form: generalForm(...),
+//         required: keys of GENERAL_FIELDS that are mandatory (marked with *), check(form) -> labels still empty after the push }
 // onSubmit(form | null): the edited form, or null if closed without pushing
+// Built from Obsidian's own Setting rows (same look as the settings tab): sections, a scrolling body and a fixed footer.
 class EngagementInfoModal extends Modal {
     constructor(app, opts, onSubmit) {
         super(app);
@@ -2882,46 +2955,74 @@ class EngagementInfoModal extends Modal {
         this.done = false;
     }
     onOpen() {
-        const { contentEl, opts } = this;
-        const form = { ...opts.form };
-        contentEl.createEl('h3', { text: `General Information of "${opts.audit.name}"` });
-        const row = label => {
-            const r = contentEl.createEl('div');
-            r.style.cssText = 'display:flex;flex-direction:column;margin-bottom:8px;';
-            r.createEl('small', { text: label, cls: 'pwndoc-meta' });
-            return r;
-        };
-        const fill = (sel, items, current) => {
+        const { contentEl, modalEl, opts } = this;
+        const f = { ...opts.form, cf: { ...opts.form.cf } }; // working copy, updated by the controls
+        modalEl.style.width = 'min(680px, 94vw)';
+        contentEl.createEl('h3', { text: opts.audit.name || 'Engagement information' });
+        contentEl.createEl('div', { text: `${opts.audit.auditType || '-'} | ${opts.audit.language || '-'} | audit type and language are fixed after creation`, cls: 'setting-item-description' });
+        const body = contentEl.createDiv();
+        body.style.cssText = 'max-height:58vh;overflow-y:auto;padding-right:8px;margin:8px 0;';
+
+        const section = t => new Setting(body).setName(t).setHeading();
+        const stack = s => { s.settingEl.style.cssText += ';flex-direction:column;align-items:stretch;gap:6px;'; s.controlEl.style.justifyContent = 'stretch'; return s; };
+        const fill = (sel, items, current, blank) => {
             sel.empty();
-            for (const [value, text] of [['', '(unchanged / none)'], ...items]) sel.createEl('option', { text, value });
-            sel.value = items.some(i => i[0] === current) ? current : '';
+            const all = !current || items.some(i => i[0] === current) ? items : [...items, [current, current]]; // keep a stored value that is not in the list
+            for (const [value, text] of [['', blank], ...all]) sel.createEl('option', { text, value });
+            sel.value = current || '';
         };
-        const company = row('Company').createEl('select');
-        fill(company, opts.companies.map(c => [c._id, c.name]), form.company);
-        const client = row('Client').createEl('select');
+        const text = (name, get, set, type = 'text') => new Setting(body).setName(name).addText(t => { t.inputEl.type = type; t.setValue(get()).onChange(set); });
+        const choice = (name, items, get, set, blank) => { // returns the <select>
+            let sel;
+            new Setting(body).setName(name).addDropdown(d => { sel = d.selectEl; fill(sel, items, get(), blank); d.onChange(set); });
+            return sel;
+        };
+        const KEEP = '(unchanged)';
+        const req = key => (opts.required?.includes(key) ? ' *' : '');
+
+        section('General');
+        text(`Name${req('name')}`, () => f.name, v => { f.name = v; });
+        choice(`Report template${req('template')}`, opts.templates.map(t => [t._id, `${t.name} (${t.ext})`]), () => f.template, v => { f.template = v; }, KEEP);
+        let clientSel;
+        choice(`Company${req('company')}`, opts.companies.map(c => [c._id, c.name]), () => f.company, v => { f.company = v; refreshClients(); }, KEEP);
         const clientLabel = k => `${[k.firstname, k.lastname].filter(Boolean).join(' ') || k.email}${k.email ? ` <${k.email}>` : ''}`;
         // clients that carry a company are narrowed to the chosen one, the others are always listed
-        const fillClients = () => fill(client, opts.clients.filter(k => !company.value || !k.company || idOf(k.company) === company.value).map(k => [k._id, clientLabel(k)]), client.value || form.client);
-        fillClients();
-        company.onchange = fillClients;
-        const input = (label, type, value) => { const i = row(label).createEl('input', { type }); i.value = value; return i; };
-        const date = input('Report date', 'date', form.date);
-        const d = row('Start and end date').createEl('div');
-        d.style.cssText = 'display:flex;gap:8px;';
-        const start = d.createEl('input', { type: 'date' }); start.value = form.date_start;
-        const end = d.createEl('input', { type: 'date' }); end.value = form.date_end;
-        const location = input('Location', 'text', form.location);
-        row('Company and client cannot be cleared here, only changed. Only the fields you change are pushed.');
-        const go = contentEl.createEl('button', { text: 'Push to PwnDoc', cls: 'mod-cta' });
-        go.style.marginRight = '8px';
-        go.onclick = () => {
-            const out = { company: company.value, client: client.value, date: date.value, date_start: start.value, date_end: end.value, location: location.value.trim() };
-            try { checkDates(out.date_start, out.date_end, out.date); } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); return; }
-            this.done = true;
-            this.close();
-            this.onSubmit(out);
+        const refreshClients = () => {
+            const list = opts.clients.filter(k => !f.company || !k.company || idOf(k.company) === f.company);
+            if (f.client && !list.some(k => k._id === f.client) && opts.clients.some(k => k._id === f.client)) f.client = '';
+            fill(clientSel, list.map(k => [k._id, clientLabel(k)]), f.client, KEEP);
         };
-        contentEl.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+        clientSel = choice(`Client${req('client')}`, [], () => f.client, v => { f.client = v; }, KEEP);
+        refreshClients();
+        text(`Location${req('location')}`, () => f.location, v => { f.location = v; });
+
+        section('Dates');
+        text(`Report date${req('date')}`, () => f.date, v => { f.date = v; }, 'date');
+        new Setting(body).setName(`Start and end date${req('date_start') || req('date_end')}`)
+            .addText(t => { t.inputEl.type = 'date'; t.setValue(f.date_start).onChange(v => { f.date_start = v; }); })
+            .addText(t => { t.inputEl.type = 'date'; t.setValue(f.date_end).onChange(v => { f.date_end = v; }); });
+
+        if (opts.fields.length) section('Custom fields');
+        for (const c of opts.fields) {
+            const name = `${c.label}${c.required ? ' *' : ''}`;
+            if (!c.editable) { new Setting(body).setName(name).setDesc(`${c.value || '-'} (${c.type}, not editable here)`); continue; }
+            const get = () => f.cf[c.id], set = v => { f.cf[c.id] = v; };
+            if (c.type === 'select' || c.type === 'radio') choice(name, c.options.map(o => [o, o]), get, set, '(empty)');
+            else if (c.type === 'text') stack(new Setting(body).setName(name).addTextArea(t => { t.inputEl.rows = 5; t.inputEl.style.width = '100%'; t.setValue(get()).onChange(set); }));
+            else text(name, get, set, c.type === 'date' ? 'date' : 'text');
+        }
+
+        const foot = new Setting(contentEl);
+        foot.settingEl.style.cssText += ';border-top:1px solid var(--background-modifier-border);padding-top:12px;';
+        foot.setDesc('Only the fields you change are pushed. Name, template, company and client can be changed but not cleared.')
+            .addButton(b => b.setButtonText('Cancel').onClick(() => this.close()))
+            .addButton(b => b.setButtonText('Push to PwnDoc').setCta().onClick(() => {
+                try { checkDates(f.date_start, f.date_end, f.date); } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); return; }
+                const submit = () => { this.done = true; this.close(); this.onSubmit({ ...f, location: f.location.trim() }); };
+                const missing = opts.check ? opts.check(f) : [];
+                if (missing.length) new ConfirmModal(this.app, `Mandatory fields still empty after this push: ${missing.join(', ')}. Push anyway?`, ok => ok && submit()).open();
+                else submit();
+            }));
     }
     onClose() { this.contentEl.empty(); if (!this.done) this.onSubmit(null); }
 }
@@ -4218,11 +4319,16 @@ class PwnDocImporterPlugin extends Plugin {
             const auditId = await this.currentAuditId();
             if (!auditId) return;
             const list = path => this.api('GET', path).then(r => r || [], e => { this.dbg(`${path} not loaded:`, e.message); return []; });
-            const [audit, companies, clients] = await Promise.all([this.api('GET', `/api/audits/${auditId}`), list('/api/companies'), list('/api/clients')]);
-            const form = await new Promise(r => new EngagementInfoModal(this.app, { audit, companies, clients, form: generalForm(audit) }, r).open());
+            await this.loadCustomFieldDefs();
+            const defs = this.cfDefs || [];
+            const [audit, companies, clients, templates] = await Promise.all([this.api('GET', `/api/audits/${auditId}`), list('/api/companies'), list('/api/clients'), list('/api/templates')]);
+            const required = this.generalRequired();
+            const opts = { audit, companies, clients, templates, fields: generalCustomFields(audit, defs, htmlToMd), form: generalForm(audit, defs, htmlToMd), required,
+                check: f => missingGeneralFields(auditAfter(audit, f, defs, htmlToMd), required, defs).map(m => m.label) };
+            const form = await new Promise(r => new EngagementInfoModal(this.app, opts, r).open());
             if (!form) return;
             const ctx = { api: (m, p, o) => this.api(m, p, o) };
-            const args = { auditId, form, companies, clients };
+            const args = { auditId, form, companies, clients, defs, conv: { htmlToMd, mdToHtml: md => mdToHtml(this.app, md, true) } };
             let res;
             try { res = await pushGeneral(ctx, { ...args, force: false }); }
             catch (e) {
@@ -4230,7 +4336,7 @@ class PwnDocImporterPlugin extends Plugin {
                 res = await pushGeneral(ctx, { ...args, force: true });
             }
             new Notice(res.changed.length
-                ? `PwnDoc 2Sync: General Information of "${audit.name}" updated (${[...new Set(res.changed)].map(k => GENERAL_FIELDS[k] || k).join(', ')}).`
+                ? `PwnDoc 2Sync: General Information of "${audit.name}" updated (${res.changed.map(k => (k === 'customFields' ? 'custom fields' : GENERAL_FIELDS[k] || k)).join(', ')}).`
                 : `PwnDoc 2Sync: nothing changed.`);
         } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); console.error(e); }
     }
@@ -4447,7 +4553,7 @@ class PwnDocImporterPlugin extends Plugin {
 }
 
 module.exports = PwnDocImporterPlugin;
-module.exports.__test = { rulesList, ruleError, writeRulesText, formToRule, ruleToForm, compareCustomFields, extractRulesText, parseLintRules, runCustomLint, createAudit, nameTaken, deleteFinding, sortDashboardRows, dashboardCounts, filterDashboardRows, bulkSummary, missingGeneralFields, reportFailureLines, GENERAL_FIELDS, DEFAULT_GENERAL_REQUIRED, setAuditTemplate, templateLabel, findingChoices, bulkPlan, lintNote, nextFigureNumber, figureCaption, orphanReason, watchedRows, remoteChanges, overallState, buildDashboard, generateReport, reportFileName, saveReport, generalForm, generalPatch, pushGeneral, checkDates, pastedImageName, STATUS_DONE, STATUS_OPEN, parseCustomFieldsText, customFieldsPatch, setFindingStatus, metaToFrontmatter, pwndocApi, migratePassword, SECRET_ID, SECTION_DEFS, DEFAULT_SYNC_SECTIONS, parseSections, replaceSection, serializeWhitelist, imgToken, expandImgTokens, resolveAuditId, renameFolderKeys, titleFromBasename, rankFindings,
+module.exports.__test = { rulesList, ruleError, writeRulesText, formToRule, ruleToForm, compareCustomFields, extractRulesText, parseLintRules, runCustomLint, createAudit, nameTaken, deleteFinding, sortDashboardRows, dashboardCounts, filterDashboardRows, bulkSummary, missingGeneralFields, reportFailureLines, GENERAL_FIELDS, DEFAULT_GENERAL_REQUIRED, setAuditTemplate, templateLabel, findingChoices, bulkPlan, lintNote, nextFigureNumber, figureCaption, orphanReason, watchedRows, remoteChanges, overallState, buildDashboard, generateReport, reportFileName, saveReport, generalForm, generalPatch, generalCustomFields, lostCustomFields, auditAfter, pushGeneral, EngagementInfoModal, checkDates, pastedImageName, STATUS_DONE, STATUS_OPEN, parseCustomFieldsText, customFieldsPatch, setFindingStatus, metaToFrontmatter, pwndocApi, migratePassword, SECRET_ID, SECTION_DEFS, DEFAULT_SYNC_SECTIONS, parseSections, replaceSection, serializeWhitelist, imgToken, expandImgTokens, resolveAuditId, renameFolderKeys, titleFromBasename, rankFindings,
     extractImageRefs, replaceImageRefs, uploadImage, tokenizeImages, downloadImage, pullImages,
     lineDiff, buildComparison, renderCustomFields,
     sideBySide, missingFindings, findingToNoteRow, IMPORT_SECTIONS, folderAuditFor, notesOwnedBy, linkedElsewhere, shouldStamp, engagementStatus, canonicalImageKey, withImagesPreserved, strictImageResolver, demoteHeadings, sanitizeHtml, sanitizeTitle, resolveFindingLink, htmlToMd,
