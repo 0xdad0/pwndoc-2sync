@@ -34,3 +34,18 @@ Auth: `POST /api/users/token {username,password,totpToken:''}` -> `datas.token`;
 ## Left on the instance
 
 Audit `Test Obsidian` (`6ae341c72f6b9b3e849af2fe`): finding `Spike finding` (`6ae342352f6b9b3e849af40e`) with rich PoC, and 3 uploaded images (1x1 PNG, 5 MB filler). They can be deleted from the UI.
+
+## General information write (checked 2026-12-14 on the user's instance)
+
+| Item | Finding |
+|---|---|
+| `GET /api/companies` | `[{ _id, name, shortName, logo }]`; `logo` is a base64 data URL (large), keep only `_id` and `name`. |
+| `GET /api/clients` | Empty on this instance, shape unverified. Assumed PwnDoc's `{ _id, email, firstname, lastname, company? }`; the popup must cope with an empty list and with clients that carry no `company`. |
+| `audit.company` | Full object `{ _id, name, shortName, createdAt, updatedAt, logo }`. |
+| `audit.client` | `null` when unset. |
+| `audit.date`, `date_start`, `date_end` | Plain `YYYY-MM-DD` strings. |
+| `audit.scope` | `[{ name, hosts: [] }]`. Not known to be accepted by `PUT /general` (PwnDoc edits it in the Network tab), so scope is **out of the popup**. |
+
+Decisions:
+- Company and client are pushed as `{ _id, name }` and `{ _id, email }` (id plus natural key, so either server lookup works). Unverified for clients; confirm on the first live push.
+- A blank company or client in the form means "unchanged": the popup cannot clear them.

@@ -1429,6 +1429,14 @@ function bulkSummary(rows, direction, keys) {
 const nameTaken = (audits, name) => audits.some(a => normTitle(a.name) === normTitle(name));
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// Blank dates are fine (optional); a filled one must be YYYY-MM-DD and the end not before the start
+function checkDates(dateStart, dateEnd, date) {
+    for (const [label, d] of [['start date', dateStart], ['end date', dateEnd], ['report date', date]]) {
+        if (d && !DATE_RE.test(d)) throw new Error(`${label} must be YYYY-MM-DD`);
+    }
+    if (dateStart && dateEnd && dateEnd < dateStart) throw new Error('the end date is before the start date');
+}
+
 // POST /api/audits needs name, language and audit type; PwnDoc picks the template of the audit type for that language.
 // Template and dates are optional and go in a second call. Returns the id of the new audit.
 async function createAudit(ctx, { name, language, auditType, template, dateStart, dateEnd }) {
@@ -1436,10 +1444,7 @@ async function createAudit(ctx, { name, language, auditType, template, dateStart
     if (!name) throw new Error('the engagement needs a name');
     if (!language) throw new Error('choose a language');
     if (!auditType) throw new Error('choose an audit type');
-    for (const [label, d] of [['start date', dateStart], ['end date', dateEnd]]) {
-        if (d && !DATE_RE.test(d)) throw new Error(`${label} must be YYYY-MM-DD`);
-    }
-    if (dateStart && dateEnd && dateEnd < dateStart) throw new Error('the end date is before the start date');
+    checkDates(dateStart, dateEnd);
 
     const res = await ctx.api('POST', '/api/audits', { body: { name, language, auditType } });
     let id = res?.audit?._id ?? res?._id;
@@ -1452,6 +1457,50 @@ async function createAudit(ctx, { name, language, auditType, template, dateStart
     const general = { ...(template ? { template } : {}), ...(dateStart ? { date_start: dateStart } : {}), ...(dateEnd ? { date_end: dateEnd } : {}) };
     if (Object.keys(general).length) await ctx.api('PUT', `/api/audits/${id}/general`, { body: general });
     return id;
+}
+
+// ── Edit the General Information of an engagement (pull, edit, push) ──────────
+const idOf = v => (v && typeof v === 'object' ? v._id : v) || '';
+
+// The editable subset of the General Information as plain strings (ids for company and client)
+const generalForm = audit => ({
+    company: idOf(audit.company), client: idOf(audit.client),
+    date: String(audit.date || '').slice(0, 10), date_start: String(audit.date_start || '').slice(0, 10), date_end: String(audit.date_end || '').slice(0, 10),
+    location: String(audit.location || ''),
+});
+
+// Fields of `form` that differ from the audit. A blank company or client is "unchanged" (the popup cannot clear them);
+// company and client always travel together so the pair stays consistent.
+function generalPatch(audit, form) {
+    const cur = generalForm(audit), patch = {};
+    for (const k of ['date', 'date_start', 'date_end', 'location']) if ((form[k] ?? '') !== cur[k]) patch[k] = form[k] ?? '';
+    const company = form.company || cur.company, client = form.client || cur.client;
+    if (company !== cur.company || client !== cur.client) Object.assign(patch, { company, client });
+    return patch;
+}
+
+// companies: GET /api/companies, clients: GET /api/clients (ids in the form are looked up there).
+// ponytail: company {_id, name} and client {_id, email} carry the id and the natural key, PwnDoc's lookup is unverified for clients
+async function pushGeneral(ctx, { auditId, form, force, companies = [], clients = [] }) {
+    const audit = await ctx.api('GET', `/api/audits/${auditId}`);
+    assertEditable(audit, force);
+    const patch = generalPatch(audit, form);
+    if (!Object.keys(patch).length) return { changed: [] };
+    const merged = { ...generalForm(audit), ...patch };
+    checkDates(merged.date_start, merged.date_end, merged.date);
+    const body = { ...patch };
+    if (patch.company) {
+        const c = companies.find(x => x._id === patch.company);
+        if (!c) throw new Error('unknown company');
+        body.company = { _id: c._id, name: c.name };
+    } else delete body.company;
+    if (patch.client) {
+        const k = clients.find(x => x._id === patch.client);
+        if (!k) throw new Error('unknown client');
+        body.client = { _id: k._id, email: k.email };
+    } else delete body.client;
+    await ctx.api('PUT', `/api/audits/${auditId}/general`, { body });
+    return { changed: Object.keys(patch) };
 }
 
 // ── Report template of the engagement and report generation ───────────────────
@@ -1511,6 +1560,15 @@ async function generateReport(ctx, { auditId }) {
 }
 
 const reportFileName = (auditName, ext, date = new Date()) => `${sanitizeTitle(auditName)} - ${date.toISOString().slice(0, 10)}.${ext}`;
+
+// Writes the report in any folder on disk (created if missing) and returns the full path
+function saveReport(dir, auditName, ext, buf, date = new Date()) {
+    const fs = require('fs'), path = require('path');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, reportFileName(auditName, ext, date));
+    fs.writeFileSync(file, buf);
+    return file;
+}
 const pastedImageName = (basename, date = new Date()) => `${basename.replace(/[()\[\]#%]/g, '-')} ${date.toISOString().replace(/\D/g, '').slice(0, 14)}.png`;
 
 // ── Read file (absolute path or vault-relative) ───────────────────────────────
@@ -1687,7 +1745,7 @@ const DEFAULT_SETTINGS = {
     attachmentsFolder: 'attachments', // where pulled images are saved (vault path)
     watchRemote:     true,  // warn when PwnDoc changed a synced section of the open note
     watchIntervalMin: 5,    // 0 = only when a note is opened
-    reportsFolder:   'reports', // where generated reports are saved (vault path)
+    lastExportDir:   '',    // folder of the last report export (disk path), seeds the next folder dialog
     lastAuditType:   '',    // remembered for the next new engagement
     lastLanguage:    '',
     lintRulesFile:   'pwndoc-lint-rules.md', // note with the custom lint rules (yaml block)
@@ -2230,14 +2288,6 @@ class PwnDocSettingTab extends PluginSettingTab {
             .addText(t => t
                 .setValue(this.plugin.settings.generalRequired)
                 .onChange(async v => { this.plugin.settings.generalRequired = v.trim(); await this.plugin.saveSettings(); }));
-
-        new Setting(top)
-            .setName('Reports folder')
-            .setDesc('Vault folder where generated reports are saved')
-            .addText(t => t
-                .setPlaceholder('reports')
-                .setValue(this.plugin.settings.reportsFolder)
-                .onChange(async v => { this.plugin.settings.reportsFolder = v.trim().replace(/\/+$/, ''); await this.plugin.saveSettings(); }));
 
         adv.createEl('h3', { text: 'Debug' });
 
@@ -2821,13 +2871,74 @@ class NewAuditModal extends Modal {
     onClose() { this.contentEl.empty(); if (!this.done) this.onSubmit(null); }
 }
 
+// ── Modal: General Information of an engagement ──────────────────────────────
+// opts: { audit, companies: [{_id, name}], clients: [{_id, email, firstname, lastname, company?}], form: generalForm(audit) }
+// onSubmit(form | null): the edited form, or null if closed without pushing
+class EngagementInfoModal extends Modal {
+    constructor(app, opts, onSubmit) {
+        super(app);
+        this.opts = opts;
+        this.onSubmit = onSubmit;
+        this.done = false;
+    }
+    onOpen() {
+        const { contentEl, opts } = this;
+        const form = { ...opts.form };
+        contentEl.createEl('h3', { text: `General Information of "${opts.audit.name}"` });
+        const row = label => {
+            const r = contentEl.createEl('div');
+            r.style.cssText = 'display:flex;flex-direction:column;margin-bottom:8px;';
+            r.createEl('small', { text: label, cls: 'pwndoc-meta' });
+            return r;
+        };
+        const fill = (sel, items, current) => {
+            sel.empty();
+            for (const [value, text] of [['', '(unchanged / none)'], ...items]) sel.createEl('option', { text, value });
+            sel.value = items.some(i => i[0] === current) ? current : '';
+        };
+        const company = row('Company').createEl('select');
+        fill(company, opts.companies.map(c => [c._id, c.name]), form.company);
+        const client = row('Client').createEl('select');
+        const clientLabel = k => `${[k.firstname, k.lastname].filter(Boolean).join(' ') || k.email}${k.email ? ` <${k.email}>` : ''}`;
+        // clients that carry a company are narrowed to the chosen one, the others are always listed
+        const fillClients = () => fill(client, opts.clients.filter(k => !company.value || !k.company || idOf(k.company) === company.value).map(k => [k._id, clientLabel(k)]), client.value || form.client);
+        fillClients();
+        company.onchange = fillClients;
+        const input = (label, type, value) => { const i = row(label).createEl('input', { type }); i.value = value; return i; };
+        const date = input('Report date', 'date', form.date);
+        const d = row('Start and end date').createEl('div');
+        d.style.cssText = 'display:flex;gap:8px;';
+        const start = d.createEl('input', { type: 'date' }); start.value = form.date_start;
+        const end = d.createEl('input', { type: 'date' }); end.value = form.date_end;
+        const location = input('Location', 'text', form.location);
+        row('Company and client cannot be cleared here, only changed. Only the fields you change are pushed.');
+        const go = contentEl.createEl('button', { text: 'Push to PwnDoc', cls: 'mod-cta' });
+        go.style.marginRight = '8px';
+        go.onclick = () => {
+            const out = { company: company.value, client: client.value, date: date.value, date_start: start.value, date_end: end.value, location: location.value.trim() };
+            try { checkDates(out.date_start, out.date_end, out.date); } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); return; }
+            this.done = true;
+            this.close();
+            this.onSubmit(out);
+        };
+        contentEl.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+    }
+    onClose() { this.contentEl.empty(); if (!this.done) this.onSubmit(null); }
+}
+
 // ── Modal: a titled list of lines ─────────────────────────────────────────────
 class InfoModal extends Modal {
-    constructor(app, title, lines) { super(app); this.title = title; this.lines = lines; }
+    // action: optional { label, run }, a button that closes the modal and then runs
+    constructor(app, title, lines, action = null) { super(app); this.title = title; this.lines = lines; this.action = action; }
     onOpen() {
         const { contentEl } = this;
         contentEl.createEl('h3', { text: this.title });
         for (const l of this.lines) contentEl.createEl('div', { text: l }).style.cssText = 'margin:2px 0;white-space:pre-wrap;';
+        if (this.action) {
+            const b = contentEl.createEl('button', { text: this.action.label, cls: 'mod-cta' });
+            b.style.marginRight = '8px';
+            b.onclick = () => { this.close(); this.action.run(); };
+        }
         contentEl.createEl('button', { text: 'Close' }).onclick = () => this.close();
     }
     onClose() { this.contentEl.empty(); }
@@ -3114,6 +3225,7 @@ class PwnDocImporterPlugin extends Plugin {
         this.addCommand({ id: 'lint-rules-editor', name: 'Edit the custom lint rules', hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'L' }], callback: () => new LintRulesModal(this.app, this).open() });
         cmd('delete-finding', 'Remove remote finding (delete this note\'s finding from PwnDoc)', () => this.deleteNoteFindingCommand());
         cmd('delete-local-finding', 'Remove local finding (trash this note)', () => this.deleteLocalNote());
+        cmd('edit-engagement-info', 'Edit engagement information (pull, edit, push to PwnDoc)', () => this.editEngagementInfoCommand());
         cmd('set-report-template', 'Choose the report template of the engagement', () => this.setTemplateCommand());
         cmd('generate-report', 'Generate PwnDoc report (docx from the engagement template)', () => this.generateReportCommand());
         this.addCommand({
@@ -3478,6 +3590,7 @@ class PwnDocImporterPlugin extends Plugin {
         item(menu, 'Lint this note', 'list-checks', () => this.lintCurrentNote());
         item(menu, 'Custom lint rules', 'list-filter', () => new LintRulesModal(this.app, this).open());
         menu.addSeparator();
+        item(menu, 'Engagement information', 'clipboard-edit', () => this.editEngagementInfoCommand());
         item(menu, 'Report template', 'file-cog', () => this.setTemplateCommand());
         item(menu, 'Export docx', 'file-output', () => this.generateReportCommand());
         menu.addSeparator();
@@ -4090,11 +4203,36 @@ class PwnDocImporterPlugin extends Plugin {
             audit = await this.api('GET', `/api/audits/${auditId}`);
             missing = missingGeneralFields(audit, this.generalRequired(), this.cfDefs || []);
         } catch (e) { this.dbg('general information check failed:', e.message); }
-        new InfoModal(this.app, 'Report export failed', reportFailureLines(error, audit.name, missing)).open();
+        new InfoModal(this.app, 'Report export failed', reportFailureLines(error, audit.name, missing), missing.length ? this.editInfoAction() : null).open();
     }
 
     generalRequired() {
         return String(this.settings.generalRequired || '').split(',').map(k => k.trim()).filter(Boolean);
+    }
+
+    editInfoAction() { return { label: 'Edit engagement information', run: () => this.editEngagementInfoCommand() }; }
+
+    // Pull the General Information of the engagement, edit it in a popup, push only what changed
+    async editEngagementInfoCommand() {
+        try {
+            const auditId = await this.currentAuditId();
+            if (!auditId) return;
+            const list = path => this.api('GET', path).then(r => r || [], e => { this.dbg(`${path} not loaded:`, e.message); return []; });
+            const [audit, companies, clients] = await Promise.all([this.api('GET', `/api/audits/${auditId}`), list('/api/companies'), list('/api/clients')]);
+            const form = await new Promise(r => new EngagementInfoModal(this.app, { audit, companies, clients, form: generalForm(audit) }, r).open());
+            if (!form) return;
+            const ctx = { api: (m, p, o) => this.api(m, p, o) };
+            const args = { auditId, form, companies, clients };
+            let res;
+            try { res = await pushGeneral(ctx, { ...args, force: false }); }
+            catch (e) {
+                if (!(e instanceof AuditLockedError) || !(await new Promise(r => new ConfirmModal(this.app, `${e.message}. Enforce this change?`, r).open()))) throw e;
+                res = await pushGeneral(ctx, { ...args, force: true });
+            }
+            new Notice(res.changed.length
+                ? `PwnDoc 2Sync: General Information of "${audit.name}" updated (${[...new Set(res.changed)].map(k => GENERAL_FIELDS[k] || k).join(', ')}).`
+                : `PwnDoc 2Sync: nothing changed.`);
+        } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); console.error(e); }
     }
 
     async checkGeneralCommand() {
@@ -4105,8 +4243,19 @@ class PwnDocImporterPlugin extends Plugin {
             const audit = await this.api('GET', `/api/audits/${auditId}`);
             const missing = missingGeneralFields(audit, this.generalRequired(), this.cfDefs || []);
             new InfoModal(this.app, `General Information of "${audit.name}"`,
-                missing.length ? ['Missing:', ...missing.map(m => `- ${m.label}`)] : ['All the mandatory fields are filled in.']).open();
+                missing.length ? ['Missing:', ...missing.map(m => `- ${m.label}`)] : ['All the mandatory fields are filled in.'], missing.length ? this.editInfoAction() : null).open();
         } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); console.error(e); }
+    }
+
+    // Folder to export to (any folder on disk): native dialog, or an absolute path typed in if the dialog is not available. null = cancelled
+    async pickExportDir() {
+        const last = this.settings.lastExportDir;
+        try {
+            const { dialog } = require('@electron/remote');
+            const r = await dialog.showOpenDialog({ title: 'Export the report to', defaultPath: last || undefined, properties: ['openDirectory', 'createDirectory'] });
+            return r.canceled ? null : r.filePaths[0] || null;
+        } catch (e) { this.dbg('folder dialog not available:', e.message); }
+        return new Promise(r => new PromptModal(this.app, 'Export folder (absolute path)', last || 'C:\\Reports\\ClientX', r, 'Export').open());
     }
 
     // Generate the report of an engagement from the template stored on it (asked for when there is none) and save it in the vault
@@ -4117,18 +4266,19 @@ class PwnDocImporterPlugin extends Plugin {
             const audit = await this.api('GET', `/api/audits/${auditId}`);
             if (!templateIdOf(audit) && !(await this.chooseAuditTemplate(auditId))) return;
 
+            const dir = await this.pickExportDir();
+            if (!dir) return;
+
             const notice = new Notice('PwnDoc 2Sync: generating the report…', 0);
             let r;
             try { r = await generateReport({ api: (m, p, o) => this.api(m, p, o) }, { auditId }); }
             catch (e) { notice.hide(); console.error(e); await this.explainReportFailure(auditId, e); return; }
             finally { notice.hide(); }
-            const adapter = this.app.vault.adapter;
-            const folder = this.settings.reportsFolder;
-            if (folder && !(await adapter.exists(folder))) await adapter.mkdir(folder);
-            const path = normalizePath(`${folder ? folder + '/' : ''}${reportFileName(audit.name, r.ext)}`);
-            await adapter.writeBinary(path, r.buf.buffer.slice(r.buf.byteOffset, r.buf.byteOffset + r.buf.byteLength));
+            const path = saveReport(dir, audit.name, r.ext, r.buf);
+            this.settings.lastExportDir = dir;
+            await this.saveSettings();
             new Notice(`PwnDoc 2Sync: report saved to ${path} (template: ${r.templateName})`, 8000);
-            this.app.openWithDefaultApp?.(path);
+            try { await require('electron').shell.openPath(path); } catch { /* ponytail: opening is best effort */ }
         } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); console.error(e); }
     }
 
@@ -4297,7 +4447,7 @@ class PwnDocImporterPlugin extends Plugin {
 }
 
 module.exports = PwnDocImporterPlugin;
-module.exports.__test = { rulesList, ruleError, writeRulesText, formToRule, ruleToForm, compareCustomFields, extractRulesText, parseLintRules, runCustomLint, createAudit, nameTaken, deleteFinding, sortDashboardRows, dashboardCounts, filterDashboardRows, bulkSummary, missingGeneralFields, reportFailureLines, GENERAL_FIELDS, DEFAULT_GENERAL_REQUIRED, setAuditTemplate, templateLabel, findingChoices, bulkPlan, lintNote, nextFigureNumber, figureCaption, orphanReason, watchedRows, remoteChanges, overallState, buildDashboard, generateReport, reportFileName, pastedImageName, STATUS_DONE, STATUS_OPEN, parseCustomFieldsText, customFieldsPatch, setFindingStatus, metaToFrontmatter, pwndocApi, migratePassword, SECRET_ID, SECTION_DEFS, DEFAULT_SYNC_SECTIONS, parseSections, replaceSection, serializeWhitelist, imgToken, expandImgTokens, resolveAuditId, renameFolderKeys, titleFromBasename, rankFindings,
+module.exports.__test = { rulesList, ruleError, writeRulesText, formToRule, ruleToForm, compareCustomFields, extractRulesText, parseLintRules, runCustomLint, createAudit, nameTaken, deleteFinding, sortDashboardRows, dashboardCounts, filterDashboardRows, bulkSummary, missingGeneralFields, reportFailureLines, GENERAL_FIELDS, DEFAULT_GENERAL_REQUIRED, setAuditTemplate, templateLabel, findingChoices, bulkPlan, lintNote, nextFigureNumber, figureCaption, orphanReason, watchedRows, remoteChanges, overallState, buildDashboard, generateReport, reportFileName, saveReport, generalForm, generalPatch, pushGeneral, checkDates, pastedImageName, STATUS_DONE, STATUS_OPEN, parseCustomFieldsText, customFieldsPatch, setFindingStatus, metaToFrontmatter, pwndocApi, migratePassword, SECRET_ID, SECTION_DEFS, DEFAULT_SYNC_SECTIONS, parseSections, replaceSection, serializeWhitelist, imgToken, expandImgTokens, resolveAuditId, renameFolderKeys, titleFromBasename, rankFindings,
     extractImageRefs, replaceImageRefs, uploadImage, tokenizeImages, downloadImage, pullImages,
     lineDiff, buildComparison, renderCustomFields,
     sideBySide, missingFindings, findingToNoteRow, IMPORT_SECTIONS, folderAuditFor, notesOwnedBy, linkedElsewhere, shouldStamp, engagementStatus, canonicalImageKey, withImagesPreserved, strictImageResolver, demoteHeadings, sanitizeHtml, sanitizeTitle, resolveFindingLink, htmlToMd,

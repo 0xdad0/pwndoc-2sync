@@ -1526,3 +1526,67 @@ test('lintNote appends the custom rule issues to the built-in ones', () => {
         rules: rulesOf([{ in: 'filename', match: 'Test', message: 'no test' }]).rules, path: 'a/VT-01 - Test.md', engagement: '' });
     assert.deepEqual(issues.map(i => `${i.section}:${i.message}`), ['poc:section is empty', 'rule:no test']);
 });
+
+test('saveReport creates the folder, names the file and returns its path', () => {
+    const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'p2s-'));
+    const target = path.join(tmp, 'a', 'b');
+    const p = T.saveReport(target, 'Acme: web', 'docx', Buffer.from('DOC'), new Date('2026-10-29T10:00:00Z'));
+    assert.equal(p, path.join(target, 'Acme- web - 2026-10-29.docx'));
+    assert.equal(fs.readFileSync(p, 'utf8'), 'DOC');
+    fs.rmSync(tmp, { recursive: true });
+});
+
+// ── general information: diff and push ────────────────────────────────────────
+const GEN_AUDIT = { state: 'EDIT', company: { _id: 'c1', name: 'Acme' }, client: { _id: 'k1', email: 'a@b.it' },
+    date: '2026-10-01T00:00:00.000Z', date_start: '2026-10-05', date_end: '2026-10-09', location: 'Milano' };
+
+test('generalForm cuts stored dates to YYYY-MM-DD and tolerates a blank audit', () => {
+    assert.deepEqual(T.generalForm(GEN_AUDIT), { company: 'c1', client: 'k1', date: '2026-10-01', date_start: '2026-10-05', date_end: '2026-10-09', location: 'Milano' });
+    assert.deepEqual(T.generalForm({}), { company: '', client: '', date: '', date_start: '', date_end: '', location: '' });
+    assert.equal(T.generalForm({ company: 'c9', client: null }).company, 'c9');
+});
+
+test('generalPatch returns only the changed fields; blank company or client means unchanged', () => {
+    const base = T.generalForm(GEN_AUDIT);
+    assert.deepEqual(T.generalPatch(GEN_AUDIT, base), {});
+    assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, location: 'Roma' }), { location: 'Roma' });
+    assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, client: 'k2' }), { company: 'c1', client: 'k2' });
+    assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, company: '', client: '' }), {});
+    assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, location: '' }), { location: '' });
+});
+
+test('checkDates rejects a malformed date and an end before the start', () => {
+    assert.doesNotThrow(() => T.checkDates('2026-10-05', '2026-10-09', '2026-10-01'));
+    assert.doesNotThrow(() => T.checkDates('', '', ''));
+    assert.throws(() => T.checkDates('05/10/2026', ''), /start date must be YYYY-MM-DD/);
+    assert.throws(() => T.checkDates('', '', 'x'), /report date must be YYYY-MM-DD/);
+    assert.throws(() => T.checkDates('2026-10-09', '2026-10-05'), /the end date is before the start date/);
+});
+
+test('pushGeneral sends only the patch, refuses a locked audit, and skips the PUT when nothing changed', async () => {
+    const calls = [];
+    const mk = audit => async (method, path, opts) => { calls.push({ method, path, body: opts?.body }); return method === 'GET' ? audit : {}; };
+    const companies = [{ _id: 'c1', name: 'Acme', logo: 'BIG' }, { _id: 'c2', name: 'Beta' }];
+    const clients = [{ _id: 'k2', email: 'z@b.it', firstname: 'Z' }];
+    const base = T.generalForm(GEN_AUDIT);
+
+    let r = await T.pushGeneral({ api: mk(GEN_AUDIT) }, { auditId: 'A1', form: base, companies, clients });
+    assert.deepEqual(r, { changed: [] });
+    assert.ok(!calls.some(c => c.method === 'PUT'));
+
+    r = await T.pushGeneral({ api: mk(GEN_AUDIT) }, { auditId: 'A1', form: { ...base, location: 'Roma', company: 'c2', client: 'k2' }, companies, clients });
+    assert.deepEqual(r.changed.sort(), ['client', 'company', 'location']);
+    const put = calls.find(c => c.method === 'PUT');
+    assert.equal(put.path, '/api/audits/A1/general');
+    assert.deepEqual(put.body, { location: 'Roma', company: { _id: 'c2', name: 'Beta' }, client: { _id: 'k2', email: 'z@b.it' } });
+
+    const locked = { ...GEN_AUDIT, state: 'REVIEW' };
+    await assert.rejects(T.pushGeneral({ api: mk(locked) }, { auditId: 'A1', form: { ...base, location: 'x' }, companies, clients }), T.AuditLockedError);
+    calls.length = 0;
+    await T.pushGeneral({ api: mk(locked) }, { auditId: 'A1', form: { ...base, location: 'x' }, companies, clients, force: true });
+    assert.equal(calls.filter(c => c.method === 'PUT').length, 1);
+
+    await assert.rejects(T.pushGeneral({ api: mk(GEN_AUDIT) }, { auditId: 'A1', form: { ...base, client: 'nope' }, companies, clients }), /unknown client/);
+    await assert.rejects(T.pushGeneral({ api: mk(GEN_AUDIT) }, { auditId: 'A1', form: { ...base, date_end: '2026-10-01' }, companies, clients }), /the end date is before the start date/);
+});

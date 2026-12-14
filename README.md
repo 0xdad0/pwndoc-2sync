@@ -12,7 +12,7 @@ Technical details (architecture, data model, algorithms, API calls, tests) are i
 - **Pull** what changed on PwnDoc, section by section, with a three-way merge when both sides changed.
 - **Dashboard** of the whole engagement: sync state of every note, bulk push and pull, orphans, findings without a note.
 - **Safety net**: lint before pushing, audit state guard, history of every write with rollback, warning when PwnDoc changed under you.
-- **Engagement and report**: create an engagement, choose its report template, generate the docx, mark findings completed, delete findings.
+- **Engagement and report**: create an engagement, edit its General Information, choose its report template, generate the docx (into any folder on disk), mark findings completed, delete findings.
 - **Import** library vulnerabilities from a CSV export or the PwnDoc API into `VT-NN` / `M-NN` notes.
 
 ## Requirements and installation
@@ -52,8 +52,9 @@ The command palette lists only the main commands: **Menu (all actions)**, sync, 
 | | **Unlink note from its PwnDoc finding**, **Find orphan notes** | Removes the link; lists notes whose finding or engagement is gone |
 | | **Remove local finding** moves the note to the trash and leaves PwnDoc alone. **Remove remote finding** (was *Delete this note's finding from PwnDoc*) | Removes it for everyone. Needs `EDIT` (or Enforce) and typing the title; a copy is kept in the history |
 | Report | **Choose the report template of the engagement** | Stored on the audit |
-| | **Generate PwnDoc report** | Renders with the engagement template, saves the file in the reports folder. If it fails, lists the blank mandatory General Information fields |
+| | **Generate PwnDoc report** | Renders with the engagement template, asks for the destination folder (any folder on disk, the last one is remembered) and saves the file there. If it fails, lists the blank mandatory General Information fields |
 | | **Check the General Information of the engagement** | Same check on demand |
+| | **Edit engagement information** | Pulls the General Information, shows it in a popup (company, client, report date, start and end date, location) and pushes only the fields you changed. Company and client can be changed, not cleared. Also offered from the failure and check popups |
 | Images | **Paste clipboard image with numbered caption** | Saves the image, inserts `![](path)` and `*Figura N – text*` |
 | Import | **Import vulnerability from CSV / from PwnDoc API / Quick import** | Library vulnerability to a new note (see below) |
 
@@ -140,7 +141,6 @@ Captions: `*Figura X – description*` (IT) or `*Figure X – description*` (EN)
 |---|---|---|
 | PwnDoc URL, Username, Password, Ignore SSL | | Password is kept in Obsidian secret storage |
 | Attachments folder | `attachments` | Images pulled from PwnDoc, pasted images |
-| Reports folder | `reports` | Generated reports |
 | History entries per finding | `50` | Older entries are pruned |
 | Warn about changes on PwnDoc | on | Check the open note against PwnDoc |
 | Check interval (minutes) | `5` | `0` = only when a note is opened. Reload the plugin to apply |

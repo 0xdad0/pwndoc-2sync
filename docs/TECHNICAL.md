@@ -46,7 +46,7 @@ The audit of a note is resolved by `resolveAuditId`: `pwndoc_audit_id`, else the
 
 ### 2.2 Settings (`data.json`)
 
-`folderAudits` (`{ [folder]: { auditId, name } }`, renamed with the folder), `imageCache`, `historyLimit`, `attachmentsFolder`, `reportsFolder`, `watchRemote`, `watchIntervalMin`, `generalRequired`, `lastAuditType`, `lastLanguage`, `apiUrl`, `apiUsername`, `lintRulesFile`, `apiPasswordSecret` (the secret id; the password itself is in Obsidian secret storage, a legacy plain `apiPassword` is migrated on load), `apiIgnoreSsl`, plus the import settings (`csvPath`, `locale`, `quickImport*`, `csvOutputFolder`, `templates`, `debugMode`). `data.json` holds the PwnDoc address and engagement names: do not share it.
+`folderAudits` (`{ [folder]: { auditId, name } }`, renamed with the folder), `imageCache`, `historyLimit`, `attachmentsFolder`, `lastExportDir`, `watchRemote`, `watchIntervalMin`, `generalRequired`, `lastAuditType`, `lastLanguage`, `apiUrl`, `apiUsername`, `lintRulesFile`, `apiPasswordSecret` (the secret id; the password itself is in Obsidian secret storage, a legacy plain `apiPassword` is migrated on load), `apiIgnoreSsl`, plus the import settings (`csvPath`, `locale`, `quickImport*`, `csvOutputFolder`, `templates`, `debugMode`). `data.json` holds the PwnDoc address and engagement names: do not share it.
 
 ### 2.3 History store
 
@@ -165,6 +165,8 @@ Evaluation (`runCustomLint(rules, ctx)`), `ctx = { path, folder, basename, title
 
 - **Create engagement** (`createAudit`): validates, `POST /api/audits { name, language, auditType }`, takes the id from `datas.audit._id` (or finds the newest audit with that name), then `PUT /api/audits/:id/general` with `template`, `date_start`, `date_end` if given. Company and client are not set.
 - **Report template** (`setAuditTemplate`): `PUT .../general { template }` under the state guard. **Generate** (`generateReport`): `GET .../generate` as raw bytes, extension from the template.
+- **Export folder** (`pickExportDir`, `saveReport`): `@electron/remote` `dialog.showOpenDialog` seeded with `lastExportDir`; if it is not available, an absolute path is typed into a `PromptModal`. `saveReport` creates the folder and writes with `fs`, outside the vault adapter.
+- **Edit General Information** (`generalForm`, `generalPatch`, `pushGeneral`, `EngagementInfoModal`): pulls the audit, `/api/companies` and `/api/clients`; the popup edits company, client, `date`, `date_start`, `date_end`, `location`. `generalPatch` keeps only the changed fields; a blank company or client means unchanged, and company and client travel together. `pushGeneral` applies the state guard, `checkDates`, and sends `PUT .../general` with company as `{ _id, name }` and client as `{ _id, email }`. `scope` is not edited (PwnDoc edits it in the Network tab). The client lookup is unverified on a live server (see the spike notes).
 - **General Information check** (`missingGeneralFields`): blank values among the configured keys (`isBlankValue`: empty string, empty list, object with no value) plus custom fields with `required` and `display: general`.
 - **Delete** (`deleteFinding`): fetch, `assertEditable`, history entry with the whole finding, `DELETE /api/audits/:id/findings/:fid`. The UI adds the typed-title confirmation.
 
