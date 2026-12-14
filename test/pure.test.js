@@ -1292,10 +1292,10 @@ function auditApi({ createReply = { audit: { _id: 'NEW1', name: 'Acme' } }, audi
     return { api, calls };
 }
 
-test('createAudit posts the three required fields, then sets template and dates only when given', async () => {
+test('createAudit posts name, language, audit type and type "default" (as the PwnDoc UI does), then sets template and dates only when given', async () => {
     let t = auditApi();
     assert.equal(await T.createAudit(t, { name: ' Acme web ', language: 'IT-it', auditType: 'WAPT' }), 'NEW1');
-    assert.deepEqual(t.calls, [['POST', '/api/audits', { name: 'Acme web', language: 'IT-it', auditType: 'WAPT' }]]);
+    assert.deepEqual(t.calls, [['POST', '/api/audits', { name: 'Acme web', language: 'IT-it', auditType: 'WAPT', type: 'default' }]]);
     t = auditApi();
     await T.createAudit(t, { name: 'A', language: 'EN-en', auditType: 'WAPT', template: 't2', dateStart: '2026-11-02', dateEnd: '2026-11-06' });
     assert.deepEqual(t.calls[1], ['PUT', '/api/audits/NEW1/general', { template: 't2', date_start: '2026-11-02', date_end: '2026-11-06' }]);
@@ -1538,12 +1538,12 @@ test('saveReport creates the folder, names the file and returns its path', () =>
 });
 
 // ── general information: diff and push ────────────────────────────────────────
-const GEN_AUDIT = { state: 'EDIT', company: { _id: 'c1', name: 'Acme' }, client: { _id: 'k1', email: 'a@b.it' },
+const GEN_AUDIT = { state: 'EDIT', name: 'Acme web', template: { _id: 't1' }, company: { _id: 'c1', name: 'Acme' }, client: { _id: 'k1', email: 'a@b.it' },
     date: '2026-10-01T00:00:00.000Z', date_start: '2026-10-05', date_end: '2026-10-09', location: 'Milano' };
 
 test('generalForm cuts stored dates to YYYY-MM-DD and tolerates a blank audit', () => {
-    assert.deepEqual(T.generalForm(GEN_AUDIT), { company: 'c1', client: 'k1', date: '2026-10-01', date_start: '2026-10-05', date_end: '2026-10-09', location: 'Milano' });
-    assert.deepEqual(T.generalForm({}), { company: '', client: '', date: '', date_start: '', date_end: '', location: '' });
+    assert.deepEqual(T.generalForm(GEN_AUDIT), { name: 'Acme web', template: 't1', company: 'c1', client: 'k1', date: '2026-10-01', date_start: '2026-10-05', date_end: '2026-10-09', location: 'Milano', cf: {} });
+    assert.deepEqual(T.generalForm({}), { name: '', template: '', company: '', client: '', date: '', date_start: '', date_end: '', location: '', cf: {} });
     assert.equal(T.generalForm({ company: 'c9', client: null }).company, 'c9');
 });
 
@@ -1554,6 +1554,36 @@ test('generalPatch returns only the changed fields; blank company or client mean
     assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, client: 'k2' }), { company: 'c1', client: 'k2' });
     assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, company: '', client: '' }), {});
     assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, location: '' }), { location: '' });
+    assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, name: 'New', template: 't2' }), { name: 'New', template: 't2' });
+    assert.deepEqual(T.generalPatch(GEN_AUDIT, { ...base, name: '  ', template: '' }), {}, 'blank name or template is unchanged');
+});
+
+// custom fields of the general section
+const CF_DEFS = [
+    { _id: 'f1', label: 'Ref', fieldType: 'input', display: 'general', required: true },
+    { _id: 'f2', label: 'Notes', fieldType: 'text', display: 'general' },
+    { _id: 'f3', label: 'Env', fieldType: 'select', display: 'general', options: [{ locale: 'IT-it', value: 'Prod' }, { locale: 'IT-it', value: 'Test' }, { locale: 'EN-en', value: 'Staging' }] },
+    { _id: 'f4', label: 'Tags', fieldType: 'checkbox', display: 'general' },
+    { _id: 'f5', label: 'Gap', fieldType: 'space', display: 'general' },
+    { _id: 'f6', label: 'OnFinding', fieldType: 'input', display: 'finding' },
+];
+const CF_AUDIT = { ...GEN_AUDIT, language: 'IT-it', customFields: [
+    { customField: { _id: 'f1' }, text: 'R-1' }, { customField: 'f2', text: '<p>Hi</p>' }, { customField: { _id: 'f4' }, text: ['a', 'b'] }, { customField: 'f6', text: 'zzz' }] };
+const toMd = h => h.replace(/<\/?p>/g, '');
+
+test('generalCustomFields lists the general-section fields, marks which can be edited here, and picks the options of the audit language', () => {
+    const r = T.generalCustomFields(CF_AUDIT, CF_DEFS, toMd);
+    assert.deepEqual(r.map(f => [f.id, f.label, f.editable, f.value]), [['f1', 'Ref', true, 'R-1'], ['f2', 'Notes', true, 'Hi'], ['f3', 'Env', true, ''], ['f4', 'Tags', false, 'a; b']]);
+    assert.deepEqual(r[2].options, ['Prod', 'Test']);
+    assert.equal(r[0].required, true);
+    assert.deepEqual(T.generalForm(CF_AUDIT, CF_DEFS, toMd).cf, { f1: 'R-1', f2: 'Hi', f3: '' });
+});
+
+test('generalPatch reports the changed custom fields only, ignoring the read-only and unknown ones', () => {
+    const form = T.generalForm(CF_AUDIT, CF_DEFS, toMd);
+    assert.deepEqual(T.generalPatch(CF_AUDIT, form, CF_DEFS, toMd), {});
+    assert.deepEqual(T.generalPatch(CF_AUDIT, { ...form, cf: { ...form.cf, f1: 'R-2', f3: 'Test' } }, CF_DEFS, toMd), { customFields: { f1: 'R-2', f3: 'Test' } });
+    assert.deepEqual(T.generalPatch(CF_AUDIT, { ...form, cf: { f4: 'x', f9: 'y' } }, CF_DEFS, toMd), {});
 });
 
 test('checkDates rejects a malformed date and an end before the start', () => {
@@ -1589,4 +1619,52 @@ test('pushGeneral sends only the patch, refuses a locked audit, and skips the PU
 
     await assert.rejects(T.pushGeneral({ api: mk(GEN_AUDIT) }, { auditId: 'A1', form: { ...base, client: 'nope' }, companies, clients }), /unknown client/);
     await assert.rejects(T.pushGeneral({ api: mk(GEN_AUDIT) }, { auditId: 'A1', form: { ...base, date_end: '2026-10-01' }, companies, clients }), /the end date is before the start date/);
+});
+
+test('pushGeneral writes name, template (bare id) and the whole customFields array with only the edited ones replaced', async () => {
+    const calls = [], stored = structuredClone(CF_AUDIT);
+    const api = async (method, path, opts) => { calls.push({ method, path, body: opts?.body }); if (method === 'PUT') Object.assign(stored, opts.body); return method === 'GET' ? structuredClone(stored) : {}; };
+    const conv = { htmlToMd: toMd, mdToHtml: async md => `<p>${md}</p>` };
+    const form = T.generalForm(CF_AUDIT, CF_DEFS, toMd);
+    const r = await T.pushGeneral({ api }, { auditId: 'A1', defs: CF_DEFS, conv, form: { ...form, name: 'New', template: 't2', cf: { f1: 'R-2', f2: 'Bye', f3: 'Prod' } } });
+    assert.deepEqual(r.changed.sort(), ['customFields', 'name', 'template']);
+    // entries keep the customField exactly as GET returned it (object or id), a new one carries its whole definition
+    assert.deepEqual(calls.find(c => c.method === 'PUT').body, { name: 'New', template: 't2', customFields: [
+        { customField: { _id: 'f1' }, text: 'R-2' }, { customField: 'f2', text: '<p>Bye</p>' }, { customField: { _id: 'f4' }, text: ['a', 'b'] }, { customField: 'f6', text: 'zzz' },
+        { customField: CF_DEFS[2], text: 'Prod' }] });
+});
+
+test('pushGeneral restores the previous custom fields and says so when PwnDoc does not keep them', async () => {
+    const stored = structuredClone(CF_AUDIT), puts = [];
+    const api = async (method, path, opts) => {
+        if (method === 'GET') return structuredClone(stored);
+        puts.push(opts.body);
+        stored.customFields = puts.length === 1 ? [] : opts.body.customFields; // the first write drops them, the restore is kept
+        return {};
+    };
+    const form = T.generalForm(CF_AUDIT, CF_DEFS, toMd);
+    await assert.rejects(T.pushGeneral({ api }, { auditId: 'A1', defs: CF_DEFS, form: { ...form, cf: { ...form.cf, f1: 'R-2' } } }), /did not keep the custom fields.*restored/);
+    assert.deepEqual(puts[1], { customFields: CF_AUDIT.customFields });
+    assert.deepEqual(stored.customFields, CF_AUDIT.customFields);
+});
+
+test('lostCustomFields flags a changed untouched value or a vanished edit, and accepts an edit to blank', () => {
+    const before = { customFields: [{ customField: 'a', text: 'x' }, { customField: { _id: 'b' }, text: 'y' }] };
+    const after = c => ({ customFields: c });
+    assert.deepEqual(T.lostCustomFields(before, after([{ customField: { _id: 'a' }, text: 'x' }, { customField: 'b', text: 'y2' }]), { b: 'y2' }), []);
+    assert.deepEqual(T.lostCustomFields(before, after([{ customField: 'a', text: 'x' }]), {}), ['b']);
+    assert.deepEqual(T.lostCustomFields(before, after([{ customField: 'a', text: 'x' }]), { b: 'new' }), ['b']);
+    assert.deepEqual(T.lostCustomFields(before, after([{ customField: 'a', text: 'x' }]), { b: '' }), []);
+});
+
+test('auditAfter applies the form to the audit so the mandatory fields can be checked before the push', () => {
+    const audit = { ...GEN_AUDIT, company: null, client: null, date_start: '', customFields: [{ customField: 'f1', text: '' }] };
+    const defs = [{ _id: 'f1', label: 'Ref', fieldType: 'input', display: 'general', required: true }, { _id: 'f2', label: 'Notes', fieldType: 'text', display: 'general', required: true }];
+    const req = ['name', 'company', 'client', 'date_start'];
+    const missing = form => T.missingGeneralFields(T.auditAfter(audit, form, defs), req, defs).map(m => m.label);
+    const base = T.generalForm(audit, defs);
+    assert.deepEqual(missing(base), ['Company', 'Client', 'Start date', 'Ref', 'Notes']);
+    assert.deepEqual(missing({ ...base, company: 'c1', client: 'k1', date_start: '2026-10-05', cf: { f1: 'R-1', f2: 'n' } }), []);
+    assert.deepEqual(missing({ ...base, company: 'c1', cf: { f1: 'R-1' } }), ['Client', 'Start date', 'Notes']);
+    assert.deepEqual(missing({ ...base, name: '  ' }), ['Company', 'Client', 'Start date', 'Ref', 'Notes'], 'a blank name is unchanged, the audit keeps its own');
 });
