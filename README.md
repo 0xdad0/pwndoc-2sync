@@ -47,7 +47,7 @@ The command palette lists only the main commands: **Menu (all actions)**, sync, 
 | | **Associate folder to PwnDoc engagement** | Subfolders inherit it. Notes get the engagement in their properties |
 | | **Refresh engagement attribute on notes** | Re-reads engagement names, rewrites the attribute |
 | Findings | **Associate note to PwnDoc finding**, **Create PwnDoc finding for this note** | The two steps of *Send note to PwnDoc*, available on their own |
-| | **Import findings that exist only on PwnDoc** | Creates notes from findings that have none. Never writes to PwnDoc |
+| | **Import findings that exist only on PwnDoc** | Creates notes from findings that have none: text sections and custom field values. Never writes to PwnDoc |
 | | **Mark PwnDoc finding as completed**, **Reopen PwnDoc finding** | Changes the finding status |
 | | **Unlink note from its PwnDoc finding**, **Find orphan notes** | Removes the link; lists notes whose finding or engagement is gone |
 | | **Remove local finding** moves the note to the trash and leaves PwnDoc alone. **Remove remote finding** (was *Delete this note's finding from PwnDoc*) | Removes it for everyone. Needs `EDIT` (or Enforce) and typing the title; a copy is kept in the history |

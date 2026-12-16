@@ -1048,7 +1048,7 @@ const findingToNoteRow = (finding, audit) => ({
     description: '', observation: '', remediation: '', references: '',
 });
 
-const IMPORT_SECTIONS = ['description', 'observation', 'poc', 'scope', 'remediation', 'references'];
+const IMPORT_SECTIONS = ['description', 'observation', 'poc', 'scope', 'remediation', 'references', 'customFields'];
 
 // ── Lint before a push, figures ───────────────────────────────────────────────
 const CAPTION_RE = /^\*(Figura|Figure)\s+(\d+)\s*([–—-])\s*(.+?)\*\s*$/;
@@ -3964,6 +3964,7 @@ class PwnDocImporterPlugin extends Plugin {
             const folder = folderArg ?? await new Promise(resolve =>
                 new FolderModal(this.app, active?.parent?.path === '/' ? '' : (active?.parent?.path ?? ''), resolve).open());
 
+            await this.loadCustomFieldDefs(); // labels of the custom fields, else they come in as cf_<id>
             let n = 0;
             for (const finding of picked) {
                 const file = await this.createVulnNote(findingToNoteRow(finding, audit), prefix, folder,

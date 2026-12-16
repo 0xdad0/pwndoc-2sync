@@ -872,7 +872,18 @@ test('findingToNoteRow builds the importer row from a finding and the audit lang
 });
 
 test('importSectionKeys are the sections pulled into a freshly imported note (no title/CVSS, those are already set)', () => {
-    assert.deepEqual(T.IMPORT_SECTIONS, ['description', 'observation', 'poc', 'scope', 'remediation', 'references']);
+    assert.deepEqual(T.IMPORT_SECTIONS, ['description', 'observation', 'poc', 'scope', 'remediation', 'references', 'customFields']);
+});
+
+test('importing a finding brings its custom field values into the new note', async () => {
+    const ctx = syncCtx({ remote: { customFields: [
+        { customField: { _id: 'cf1', label: 'CWE', fieldType: 'input' }, text: 'CWE-79' },
+        { customField: { _id: 'cf2', label: 'Note', fieldType: 'text' }, text: '<p>remote note</p>' },
+    ] } });
+    const r = await T.pullSections(ctx, { auditId: AID, findingId: FID, noteMd: '# t\n', sections: T.IMPORT_SECTIONS });
+    assert.deepEqual(T.parseCustomFieldsText(T.parseSections(r.noteMd).customFields.text), [
+        { label: 'CWE', md: 'CWE-79' }, { label: 'Note', md: 'remote note' },
+    ]);
 });
 
 // ── other fields, completion status, writable custom fields ───────────────────
