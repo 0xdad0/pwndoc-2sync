@@ -929,6 +929,16 @@ function buildFindingFromNote(title, cvssVector, category) {
     };
 }
 
+// Notes without a finding: the finding of the audit with the same title that no note uses yet, else null (to be created)
+function planLinks(notes, findings, usedIds) {
+    const used = new Set(usedIds);
+    return notes.map(note => {
+        const f = matchFinding(titleFromBasename(note.basename), findings.filter(x => !used.has(x._id)));
+        if (f) used.add(f._id);
+        return { note, findingId: f?._id ?? null };
+    });
+}
+
 // PwnDoc's POST does not return the new id: it is the finding that was not in the audit before
 async function createFinding(ctx, auditId, body, force) {
     const before = await ctx.api('GET', `/api/audits/${auditId}`);
@@ -3326,6 +3336,7 @@ class PwnDocImporterPlugin extends Plugin {
         this.addCommand({ id: 'lint-rules-editor', name: 'Edit the custom lint rules', hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'L' }], callback: () => new LintRulesModal(this.app, this).open() });
         cmd('delete-finding', 'Remove remote finding (delete this note\'s finding from PwnDoc)', () => this.deleteNoteFindingCommand());
         cmd('delete-local-finding', 'Remove local finding (trash this note)', () => this.deleteLocalNote());
+        cmd('push-all-notes', 'Push all notes of the engagement to PwnDoc', () => this.pushAllNotes());
         cmd('edit-engagement-info', 'Edit engagement information (pull, edit, push to PwnDoc)', () => this.editEngagementInfoCommand());
         cmd('set-report-template', 'Choose the report template of the engagement', () => this.setTemplateCommand());
         cmd('generate-report', 'Generate PwnDoc report (docx from the engagement template)', () => this.generateReportCommand());
@@ -3350,6 +3361,8 @@ class PwnDocImporterPlugin extends Plugin {
                 .onClick(() => this.createEngagement(file.path === '/' ? '' : file.path)));
             menu.addItem(i => i.setTitle('Engagement dashboard').setIcon('layout-dashboard')
                 .onClick(() => this.openDashboard(file.path === '/' ? '' : file.path)));
+            menu.addItem(i => i.setTitle('Push all notes here to PwnDoc').setIcon('upload')
+                .onClick(() => this.pushAllNotes(file.path === '/' ? '' : file.path)));
             menu.addItem(i => i.setTitle('Import findings from PwnDoc here').setIcon('download')
                 .onClick(() => this.importFindingsFromPwndoc(file.path === '/' ? '' : file.path)));
         }));
@@ -3684,6 +3697,7 @@ class PwnDocImporterPlugin extends Plugin {
         menu.addSeparator();
         item(menu, 'Sync this note (push, pull, compare, merge)', 'git-compare', () => this.sendToPwndoc());
         item(menu, 'Pull all findings of the engagement', 'download', () => this.importFindingsFromPwndoc());
+        item(menu, 'Push all notes of the engagement', 'upload', () => this.pushAllNotes());
         item(menu, 'Dashboard (bulk push and pull)', 'layout-dashboard', () => this.openDashboard());
         item(menu, 'Remove remote finding (PwnDoc)', 'trash-2', () => this.deleteNoteFindingCommand());
         item(menu, 'Remove local finding (note)', 'file-x', () => this.deleteLocalNote());
@@ -4063,6 +4077,66 @@ class PwnDocImporterPlugin extends Plugin {
             ...(failed.length ? ['Failed:', ...failed] : [])].join('\n');
         new Notice(`PwnDoc 2Sync: ${text}`, skipped.length || failed.length ? 15000 : 5000);
         console.log('[PwnDoc 2Sync] bulk', direction, { done, skipped, failed });
+    }
+
+    // Every note of the engagement to PwnDoc: a note without a finding gets one (linked by title, else created from the note), then every
+    // body section is pushed that changed in the note. bulkPlan still refuses to overwrite what PwnDoc changed on its own.
+    async pushAllNotes(folderArg) {
+        const notice = new Notice('PwnDoc 2Sync: reading the engagement…', 0);
+        try {
+            const auditId = await this.currentAuditId(folderArg);
+            if (!auditId) return;
+            await this.loadCustomFieldDefs();
+            let audit = await this.api('GET', `/api/audits/${auditId}`);
+            const notes = await this.notesOfAudit(auditId);
+            if (!notes.length) { new Notice('PwnDoc 2Sync: no note belongs to this engagement.'); return; }
+            const todo = notes.filter(n => !n.fm.pwndoc_finding_id);
+            const force = audit.state !== 'EDIT';
+            notice.hide();
+            const ok = await new Promise(r => new ConfirmModal(this.app,
+                `Push ${notes.length} note(s) to "${audit.name}"${todo.length ? `; ${todo.length} of them have no finding yet and get one` : ''}? What PwnDoc changed on its own is never overwritten.${force ? ` The audit is in state ${audit.state}: this enforces the write.` : ''}`, r).open());
+            if (!ok) return;
+
+            const used = new Set(this.linkedFindingIds());
+            const failed = [];
+            let created = 0;
+            const plan = planLinks(todo, audit.findings || [], used);
+            const vulns = plan.some(p => !p.findingId) ? (await this.api('GET', '/api/vulnerabilities')) || [] : [];
+            for (const { note, findingId } of plan) {
+                try {
+                    const file = this.app.vault.getAbstractFileByPath(note.path);
+                    const title = titleFromBasename(note.basename);
+                    let id = findingId;
+                    if (!id) {
+                        // same choice as when a note is synced on its own: a library vulnerability, or a blank finding
+                        const pick = await new Promise(resolve => new LibraryVulnPickModal(this.app, vulns, note.fm.pwndoc_id, audit.language, resolve).open());
+                        if (!pick) { failed.push(`${note.basename}: skipped, no vulnerability chosen`); continue; }
+                        const body = pick === 'blank'
+                            ? buildFindingFromNote(title, note.fm.cvss_vector, note.fm.category || 'WAPT')
+                            : buildFindingFromLibrary(await this.api('GET', `/api/vulnerabilities/detail/${pick._id}`), audit.language);
+                        id = await createFinding({ api: (m, p, o) => this.api(m, p, o) }, auditId, body, force);
+                        created++;
+                        await recordHistory(this.app.vault.adapter, historyDir(this.manifest.dir, id), {
+                            ts: new Date().toISOString(), op: 'create', forced: force, auditId, findingId: id, notePath: file.path,
+                            sections: [], remoteBefore: null, localBefore: await this.app.vault.read(file),
+                        }, this.settings.historyLimit);
+                    }
+                    await this.app.fileManager.processFrontMatter(file, f => { f.pwndoc_audit_id = auditId; f.pwndoc_audit = audit.name; f.pwndoc_finding_id = id; });
+                    // the metadata cache lags behind the frontmatter just written: hand the row over by hand
+                    Object.assign(note, { fm: { ...note.fm, pwndoc_finding_id: id }, md: await this.app.vault.read(file) });
+                    used.add(id);
+                } catch (e) { failed.push(`${note.basename}: ${e.message}`); console.error(e); }
+            }
+            if (created) new Notice(`PwnDoc 2Sync: created ${created} finding(s) on PwnDoc.`);
+            if (failed.length) new Notice(`PwnDoc 2Sync: no finding for:\n${failed.join('\n')}`, 15000);
+
+            audit = await this.api('GET', `/api/audits/${auditId}`);
+            const data = await buildDashboard(
+                (n, findingId) => this.syncCtx(this.app.vault.getAbstractFileByPath(n.path), findingId, auditId),
+                { audit, notes, linkedIds: used, loadBase: id => loadBase(this.app.vault.adapter, historyDir(this.manifest.dir, id)) });
+            await this.bulkSync(audit, data.rows, IMPORT_SECTIONS, 'push', force);
+        } catch (e) { new Notice(`PwnDoc 2Sync: ${e.message}`); console.error(e); }
+        finally { notice.hide(); }
     }
 
     // Delete a finding from PwnDoc for everyone. Guards: audit state (Enforce), the user must type the finding title,
@@ -4557,7 +4631,7 @@ module.exports = PwnDocImporterPlugin;
 module.exports.__test = { rulesList, ruleError, writeRulesText, formToRule, ruleToForm, compareCustomFields, extractRulesText, parseLintRules, runCustomLint, createAudit, nameTaken, deleteFinding, sortDashboardRows, dashboardCounts, filterDashboardRows, bulkSummary, missingGeneralFields, reportFailureLines, GENERAL_FIELDS, DEFAULT_GENERAL_REQUIRED, setAuditTemplate, templateLabel, findingChoices, bulkPlan, lintNote, nextFigureNumber, figureCaption, orphanReason, watchedRows, remoteChanges, overallState, buildDashboard, generateReport, reportFileName, saveReport, generalForm, generalPatch, generalCustomFields, lostCustomFields, auditAfter, pushGeneral, EngagementInfoModal, checkDates, pastedImageName, STATUS_DONE, STATUS_OPEN, parseCustomFieldsText, customFieldsPatch, setFindingStatus, metaToFrontmatter, pwndocApi, migratePassword, SECRET_ID, SECTION_DEFS, DEFAULT_SYNC_SECTIONS, parseSections, replaceSection, serializeWhitelist, imgToken, expandImgTokens, resolveAuditId, renameFolderKeys, titleFromBasename, rankFindings,
     extractImageRefs, replaceImageRefs, uploadImage, tokenizeImages, downloadImage, pullImages,
     lineDiff, buildComparison, renderCustomFields,
-    sideBySide, missingFindings, findingToNoteRow, IMPORT_SECTIONS, folderAuditFor, notesOwnedBy, linkedElsewhere, shouldStamp, engagementStatus, canonicalImageKey, withImagesPreserved, strictImageResolver, demoteHeadings, sanitizeHtml, sanitizeTitle, resolveFindingLink, htmlToMd,
+    sideBySide, missingFindings, findingToNoteRow, IMPORT_SECTIONS, planLinks, folderAuditFor, notesOwnedBy, linkedElsewhere, shouldStamp, engagementStatus, canonicalImageKey, withImagesPreserved, strictImageResolver, demoteHeadings, sanitizeHtml, sanitizeTitle, resolveFindingLink, htmlToMd,
     matchFinding, buildFindingFromLibrary, buildFindingFromNote, createFinding, classify, merge3, hasConflictMarkers, applyMerged, isValidCvss31, cvssFrontmatter, localValue, labelOf, historyDir, pruneNames, recordHistory, listHistory, loadBase, saveBase,
     AuditLockedError, assertEditable, findingHash, assertUnchanged, isEmptyValue, pushSections, pullSections,
     restoreRemotePatch, restoreLocal, buildRollbackComparison, rollbackSections };

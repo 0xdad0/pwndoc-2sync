@@ -875,6 +875,12 @@ test('importSectionKeys are the sections pulled into a freshly imported note (no
     assert.deepEqual(T.IMPORT_SECTIONS, ['description', 'observation', 'poc', 'scope', 'remediation', 'references', 'customFields']);
 });
 
+test('planLinks pairs unlinked notes with the unused finding of the same title, else marks them for creation', () => {
+    const findings = [{ _id: 'f1', title: 'XSS' }, { _id: 'f2', title: 'SQLi' }];
+    const notes = [{ basename: 'VT-01 - XSS' }, { basename: 'VT-02 - XSS' }, { basename: 'VT-03 - CSRF' }, { basename: 'VT-04 - SQLi' }];
+    assert.deepEqual(T.planLinks(notes, findings, ['f2']).map(p => p.findingId), ['f1', null, null, null]);
+});
+
 test('importing a finding brings its custom field values into the new note', async () => {
     const ctx = syncCtx({ remote: { customFields: [
         { customField: { _id: 'cf1', label: 'CWE', fieldType: 'input' }, text: 'CWE-79' },

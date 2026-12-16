@@ -42,6 +42,7 @@ The command palette lists only the main commands: **Menu (all actions)**, sync, 
 | | **Restore from PwnDoc sync history (rollback)** | Restore sections of a past push, pull or merge, on PwnDoc or in the note |
 | | **Lint this note before pushing** | Same checks that run before every push, built-in and custom |
 | | **Open (or create) the custom lint rules note** | Your own rules, see below |
+| Engagement | **Push all notes of the engagement to PwnDoc** | One click: notes without a finding are linked by title if the audit has one, else you pick the library vulnerability (or a blank finding) for each, as when syncing a single note, then every changed section is pushed (description, impact, evidence, assets, remediation, references, custom fields). Never overwrites what PwnDoc changed on its own; those sections are listed as skipped |
 | Engagement | **Engagement dashboard** | Tabs: Notes, No finding yet, Orphans, Only on PwnDoc. Bulk push and pull with a preview |
 | | **Create a new engagement on PwnDoc** | Name, audit type, language, template, dates. Associates the folder |
 | | **Associate folder to PwnDoc engagement** | Subfolders inherit it. Notes get the engagement in their properties |
