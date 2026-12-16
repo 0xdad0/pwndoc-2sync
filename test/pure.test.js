@@ -1685,3 +1685,48 @@ test('auditAfter applies the form to the audit so the mandatory fields can be ch
     assert.deepEqual(missing({ ...base, company: 'c1', cf: { f1: 'R-1' } }), ['Client', 'Start date', 'Notes']);
     assert.deepEqual(missing({ ...base, name: '  ' }), ['Company', 'Client', 'Start date', 'Ref', 'Notes'], 'a blank name is unchanged, the audit keeps its own');
 });
+
+// ── impacted_os (mobile) ──────────────────────────────────────────────────────
+const OS_LABELS = { cf1: 'CWE', cf9: 'impacted_os' };
+
+test('impacted_os comes from the frontmatter, else from platform when it is Android or iOS', () => {
+    assert.deepEqual(T.impactedOsField(OS_LABELS), { id: 'cf9', label: 'impacted_os' });
+    assert.equal(T.impactedOsField({ cf1: 'CWE' }), null);
+    assert.equal(T.impactedOsValue({ platform: 'iOS' }), 'iOS');
+    assert.equal(T.impactedOsValue({ platform: 'WEB' }), '');
+    assert.equal(T.impactedOsValue({ platform: 'Android', impacted_os: 'iOS' }), 'iOS');
+});
+
+test('a finding created for a mobile note gets impacted_os, a value from the library is kept', () => {
+    const fm = { platform: 'Android' };
+    assert.deepEqual(T.withImpactedOs({ customFields: [] }, OS_LABELS, fm).customFields, [{ customField: 'cf9', text: 'Android' }]);
+    const lib = { customFields: [{ customField: 'cf9', text: 'iOS' }] };
+    assert.equal(T.withImpactedOs(lib, OS_LABELS, fm), lib);
+    const web = { customFields: [] };
+    assert.equal(T.withImpactedOs(web, OS_LABELS, { platform: 'WEB' }), web);
+});
+
+test('any push sends impacted_os when the note and PwnDoc disagree, and keeps the other custom fields', async () => {
+    const ctx = syncCtx({ remote: { customFields: [{ customField: { _id: 'cf1', label: 'CWE' }, text: 'CWE-79' }] } });
+    ctx.cfLabels = OS_LABELS;
+    ctx.noteInfo = { basename: 'M-01 - T', fm: { platform: 'iOS' } };
+    await T.pushSections(ctx, pushArgs(ctx));
+    const body = ctx.log.puts[0].body;
+    assert.equal(body.poc, '<p>local poc</p>');
+    assert.deepEqual(body.customFields, [{ customField: 'cf1', text: 'CWE-79' }, { customField: 'cf9', text: 'iOS' }]);
+});
+
+test('a push leaves custom fields alone when impacted_os already matches', async () => {
+    const ctx = syncCtx({ remote: { customFields: [{ customField: { _id: 'cf9', label: 'impacted_os' }, text: 'iOS' }] } });
+    ctx.cfLabels = OS_LABELS;
+    ctx.noteInfo = { basename: 'M-01 - T', fm: { platform: 'iOS' } };
+    await T.pushSections(ctx, pushArgs(ctx));
+    assert.equal('customFields' in ctx.log.puts[0].body, false);
+});
+
+test('a pull of the custom fields reports impacted_os for the frontmatter', async () => {
+    const ctx = syncCtx({ remote: { customFields: [{ customField: { _id: 'cf9', label: 'impacted_os' }, text: 'Android' }] } });
+    ctx.cfLabels = OS_LABELS;
+    const r = await T.pullSections(ctx, { auditId: AID, findingId: FID, noteMd: '# t\n', sections: ['customFields'] });
+    assert.equal(r.meta.impactedOs, 'Android');
+});

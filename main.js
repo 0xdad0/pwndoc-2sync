@@ -578,11 +578,20 @@ async function pushSections(ctx, { auditId, findingId, noteMd, sections, snapsho
     assertEditable(audit, force);
     assertUnchanged(findingHash(snapshotFinding, sections), fresh, sections);
 
+    // impacted_os rides along with any push: when the note's value differs from PwnDoc's, that one custom field is sent too
+    const os = impactedOs(ctx.cfLabels, ctx.noteInfo?.fm);
+    if (os && !sections.includes('customFields')
+        && customEntries(fresh, ctx).find(e => normLabel(e.label) === normLabel(os.label))?.md !== os.value) {
+        defs.push(defOf('customFields'));
+        onlyFields = [os.label];
+    }
+
     const secs = parseSections(noteMd);
     const patch = {};
     const baseSections = {};
     for (const def of defs) {
-        const text = def.source ? localValue({ ...ctx.noteInfo, md: noteMd }, def) : secs[def.key]?.text || '';
+        let text = def.source ? localValue({ ...ctx.noteInfo, md: noteMd }, def) : secs[def.key]?.text || '';
+        if (os && def.kind === 'custom') text = setCfBlock(text, os.label, os.value);
         const picked = def.kind === 'custom' && onlyFields ? pickLabels(parseCustomFieldsText(text), onlyFields).filter(c => c.md) : null;
         if (picked && !picked.length) continue;
         const value = await localToRemote(ctx, auditId, def, picked ? cfText(picked) : text, fresh);
@@ -598,7 +607,7 @@ async function pushSections(ctx, { auditId, findingId, noteMd, sections, snapsho
     const ts = new Date().toISOString();
     const entryId = await recordHistory(ctx.adapter, ctx.historyDir, {
         ts, op, forced: !!force && audit.state !== 'EDIT', auditId, findingId, notePath: ctx.notePath,
-        sections, remoteBefore: fresh, localBefore,
+        sections: defs.map(d => d.key), remoteBefore: fresh, localBefore,
     }, ctx.historyLimit);
     await ctx.api('PUT', `/api/audits/${auditId}/findings/${findingId}`, { body: patch });
     await saveBase(ctx.adapter, ctx.historyDir, { ts, sections: baseSections });
@@ -638,6 +647,11 @@ async function pullSections(ctx, { auditId, findingId, noteMd, sections, onlyFie
         const text = await remoteToLocal(ctx, def, fresh[def.field], fresh);
         md = replaceSection(md, def.key, text);
         baseSections[def.key] = await comparisonForm(ctx, def, text);
+    }
+    const osField = impactedOsField(ctx.cfLabels);
+    if (osField && defs.some(d => d.kind === 'custom')) {
+        const v = customEntries(fresh, ctx).find(e => normLabel(e.label) === normLabel(osField.label))?.md;
+        if (v) meta.impactedOs = v;
     }
     const ts = new Date().toISOString();
     const entryId = await recordHistory(ctx.adapter, ctx.historyDir, {
@@ -742,6 +756,33 @@ async function partialCustomBase(ctx, synced) {
 }
 
 const PLAIN_CF_TYPES = ['input', 'date', 'radio', 'select'];
+
+// impacted_os (mobile vulns): a PwnDoc custom field found by its label. Its value lives in the note frontmatter (impacted_os),
+// else in `platform` when that is Android or iOS. A pull writes it to the frontmatter, a push and a create set it on PwnDoc.
+const IMPACTED_OS_RE = /^impacted[\s_-]*os$/i;
+const impactedOsField = cfLabels => {
+    const id = Object.keys(cfLabels || {}).find(k => IMPACTED_OS_RE.test(String(cfLabels[k]).trim()));
+    return id ? { id, label: cfLabels[id] } : null;
+};
+const impactedOsValue = fm => String(fm?.impacted_os || (/^(Android|iOS)$/.test(fm?.platform) ? fm.platform : '') || '').trim();
+const impactedOs = (cfLabels, fm) => { const f = impactedOsField(cfLabels), value = impactedOsValue(fm); return f && value ? { ...f, value } : null; };
+
+// Custom Fields block with `label` set to `value` (replaced, or appended when the note has no such block)
+function setCfBlock(text, label, value) {
+    const blocks = parseCustomFieldsText(text).filter(c => c.md);
+    const b = pickLabels(blocks, [label])[0];
+    if (b) b.md = value; else blocks.push({ label, md: value });
+    return cfText(blocks);
+}
+
+// Body of a finding about to be created, with impacted_os from the note unless the library already filled it
+function withImpactedOs(body, cfLabels, fm) {
+    const os = impactedOs(cfLabels, fm);
+    if (!os) return body;
+    const cf = body.customFields || [];
+    const has = cf.find(c => idOf(c.customField) === os.id);
+    return has?.text ? body : { ...body, customFields: [...cf.filter(c => c !== has), { customField: os.id, text: os.value }] };
+}
 
 // The customFields array to PUT: the finding's own entries, with the text of the ones named in the note replaced.
 // Rich text goes through the same markdown to HTML path as the body sections, input-like fields stay plain.
@@ -2831,7 +2872,8 @@ class RollbackModal extends Modal {
 
 // ── Modal: pick a library vuln to create the finding from (or a blank one) ────
 class LibraryVulnPickModal extends FuzzySuggestModal {
-    constructor(app, vulns, suggestedId, locale, onChoose) {
+    // noteLabel: the note the finding is for, always visible (placeholder and footer) so a bulk run says which note is being linked
+    constructor(app, vulns, suggestedId, locale, onChoose, noteLabel = '') {
         super(app);
         const titleOf = v => (v.details.find(d => d.locale === locale) || v.details[0])?.title || v._id;
         const items = vulns.map(v => ({ vuln: v, title: titleOf(v), suggested: v._id === suggestedId }));
@@ -2839,7 +2881,8 @@ class LibraryVulnPickModal extends FuzzySuggestModal {
         this.items = [...items, { blank: true, title: 'New blank finding (title and CVSS from the note)' }];
         this.onChoose = onChoose; // (vuln | 'blank' | null) => void
         this.chosen = false;
-        this.setPlaceholder('Pick the library vulnerability to create the finding from...');
+        this.setPlaceholder(noteLabel ? `Library vulnerability for the note "${noteLabel}"...` : 'Pick the library vulnerability to create the finding from...');
+        if (noteLabel) this.setInstructions([{ command: noteLabel, purpose: 'the note the finding is created for' }]);
     }
     getItems() { return this.items; }
     getItemText(i) { return i.vuln ? i.vuln.details.map(d => d.title).join(' ') : i.title; }
@@ -3905,6 +3948,7 @@ class PwnDocImporterPlugin extends Plugin {
     // Title and CVSS pulled from PwnDoc: rename the note (keeping its VT-NN prefix) and refresh the frontmatter
     async applyPullMeta(file, meta) {
         const upd = metaToFrontmatter(meta, this.app.metadataCache.getFileCache(file)?.frontmatter);
+        if (meta.impactedOs) upd.impacted_os = meta.impactedOs;
         if (Object.keys(upd).length) await this.app.fileManager.processFrontMatter(file, fm => Object.assign(fm, upd));
         if (meta.cvssv3 !== undefined) {
             if (isValidCvss31(meta.cvssv3)) {
@@ -3940,11 +3984,12 @@ class PwnDocImporterPlugin extends Plugin {
             }
 
             const vulns = (await this.api('GET', '/api/vulnerabilities')) || [];
-            const pick = await new Promise(resolve => new LibraryVulnPickModal(this.app, vulns, fm.pwndoc_id, audit.language, resolve).open());
+            const pick = await new Promise(resolve => new LibraryVulnPickModal(this.app, vulns, fm.pwndoc_id, audit.language, resolve, file.basename).open());
             if (!pick) return;
-            const body = pick === 'blank'
+            await this.loadCustomFieldDefs();
+            const body = withImpactedOs(pick === 'blank'
                 ? buildFindingFromNote(title, fm.cvss_vector, fm.category || 'WAPT')
-                : buildFindingFromLibrary(await this.api('GET', `/api/vulnerabilities/detail/${pick._id}`), audit.language);
+                : buildFindingFromLibrary(await this.api('GET', `/api/vulnerabilities/detail/${pick._id}`), audit.language), this.cfLabels, fm);
 
             const force = audit.state !== 'EDIT'
                 && await confirm(`The audit is in state ${audit.state}. Enforce: create the finding anyway?`);
@@ -3987,6 +4032,7 @@ class PwnDocImporterPlugin extends Plugin {
                 const ctx = this.syncCtx(file, finding._id, auditId);
                 const r = await pullSections(ctx, { auditId, findingId: finding._id, noteMd: await this.app.vault.read(file), sections: IMPORT_SECTIONS });
                 await this.app.vault.modify(file, r.noteMd);
+                await this.applyPullMeta(file, r.meta); // impacted_os to the frontmatter
                 n++;
             }
             new Notice(`PwnDoc 2Sync: imported ${n} finding(s) from "${audit.name}".`);
@@ -4101,7 +4147,9 @@ class PwnDocImporterPlugin extends Plugin {
             const failed = [];
             let created = 0;
             const plan = planLinks(todo, audit.findings || [], used);
-            const vulns = plan.some(p => !p.findingId) ? (await this.api('GET', '/api/vulnerabilities')) || [] : [];
+            const toCreate = plan.filter(p => !p.findingId).length;
+            let asked = 0;
+            const vulns = toCreate ? (await this.api('GET', '/api/vulnerabilities')) || [] : [];
             for (const { note, findingId } of plan) {
                 try {
                     const file = this.app.vault.getAbstractFileByPath(note.path);
@@ -4109,11 +4157,12 @@ class PwnDocImporterPlugin extends Plugin {
                     let id = findingId;
                     if (!id) {
                         // same choice as when a note is synced on its own: a library vulnerability, or a blank finding
-                        const pick = await new Promise(resolve => new LibraryVulnPickModal(this.app, vulns, note.fm.pwndoc_id, audit.language, resolve).open());
+                        const label = `${note.basename} (${++asked}/${toCreate})`;
+                        const pick = await new Promise(resolve => new LibraryVulnPickModal(this.app, vulns, note.fm.pwndoc_id, audit.language, resolve, label).open());
                         if (!pick) { failed.push(`${note.basename}: skipped, no vulnerability chosen`); continue; }
-                        const body = pick === 'blank'
+                        const body = withImpactedOs(pick === 'blank'
                             ? buildFindingFromNote(title, note.fm.cvss_vector, note.fm.category || 'WAPT')
-                            : buildFindingFromLibrary(await this.api('GET', `/api/vulnerabilities/detail/${pick._id}`), audit.language);
+                            : buildFindingFromLibrary(await this.api('GET', `/api/vulnerabilities/detail/${pick._id}`), audit.language), this.cfLabels, note.fm);
                         id = await createFinding({ api: (m, p, o) => this.api(m, p, o) }, auditId, body, force);
                         created++;
                         await recordHistory(this.app.vault.adapter, historyDir(this.manifest.dir, id), {
@@ -4520,6 +4569,9 @@ class PwnDocImporterPlugin extends Plugin {
             ? (platformMap[vuln.category] || 'Android')
             : (platformMap[vuln.category] || 'WEB');
 
+        const osKey = Object.keys(vuln).find(k => IMPACTED_OS_RE.test(k));
+        const osValue = osKey ? htmlToMd(vuln[osKey] || '').trim() : '';
+
         // Every non-empty custom field (OWASP and CWE included), so the compare with PwnDoc sees them all
         const extraCf = Object.keys(vuln)
             .filter(k => !STANDARD_FIELDS.has(k))
@@ -4567,6 +4619,7 @@ class PwnDocImporterPlugin extends Plugin {
             '---',
             `severity: ${cvssSeverity}`,
             `platform: ${platform}`,
+            ...(osValue ? [`impacted_os: ${JSON.stringify(osValue)}`] : []),
             `cvss_vector: "${cvssVector}"`,
             `cvss_link: "${cvssLink}"`,
             `cvss_score: ${parseFloat(cvssScore)}`,
@@ -4631,7 +4684,7 @@ module.exports = PwnDocImporterPlugin;
 module.exports.__test = { rulesList, ruleError, writeRulesText, formToRule, ruleToForm, compareCustomFields, extractRulesText, parseLintRules, runCustomLint, createAudit, nameTaken, deleteFinding, sortDashboardRows, dashboardCounts, filterDashboardRows, bulkSummary, missingGeneralFields, reportFailureLines, GENERAL_FIELDS, DEFAULT_GENERAL_REQUIRED, setAuditTemplate, templateLabel, findingChoices, bulkPlan, lintNote, nextFigureNumber, figureCaption, orphanReason, watchedRows, remoteChanges, overallState, buildDashboard, generateReport, reportFileName, saveReport, generalForm, generalPatch, generalCustomFields, lostCustomFields, auditAfter, pushGeneral, EngagementInfoModal, checkDates, pastedImageName, STATUS_DONE, STATUS_OPEN, parseCustomFieldsText, customFieldsPatch, setFindingStatus, metaToFrontmatter, pwndocApi, migratePassword, SECRET_ID, SECTION_DEFS, DEFAULT_SYNC_SECTIONS, parseSections, replaceSection, serializeWhitelist, imgToken, expandImgTokens, resolveAuditId, renameFolderKeys, titleFromBasename, rankFindings,
     extractImageRefs, replaceImageRefs, uploadImage, tokenizeImages, downloadImage, pullImages,
     lineDiff, buildComparison, renderCustomFields,
-    sideBySide, missingFindings, findingToNoteRow, IMPORT_SECTIONS, planLinks, folderAuditFor, notesOwnedBy, linkedElsewhere, shouldStamp, engagementStatus, canonicalImageKey, withImagesPreserved, strictImageResolver, demoteHeadings, sanitizeHtml, sanitizeTitle, resolveFindingLink, htmlToMd,
+    sideBySide, missingFindings, findingToNoteRow, IMPORT_SECTIONS, planLinks, impactedOsField, impactedOsValue, setCfBlock, withImpactedOs, folderAuditFor, notesOwnedBy, linkedElsewhere, shouldStamp, engagementStatus, canonicalImageKey, withImagesPreserved, strictImageResolver, demoteHeadings, sanitizeHtml, sanitizeTitle, resolveFindingLink, htmlToMd,
     matchFinding, buildFindingFromLibrary, buildFindingFromNote, createFinding, classify, merge3, hasConflictMarkers, applyMerged, isValidCvss31, cvssFrontmatter, localValue, labelOf, historyDir, pruneNames, recordHistory, listHistory, loadBase, saveBase,
     AuditLockedError, assertEditable, findingHash, assertUnchanged, isEmptyValue, pushSections, pullSections,
     restoreRemotePatch, restoreLocal, buildRollbackComparison, rollbackSections };
